@@ -740,6 +740,12 @@ function mountDocument(message: InitializeMessage, view: Window, channel: HostCh
     readShell(view).overlay.present(INPUT_STOP_REASON.restoreIncomplete, BLANK_OVERLAY_CONTENT);
   }
 
+  // The view can gain focus before the document arrives, when there is no editing area to return focus to yet. That
+  // return is carried out now; during the restoring display it waits until the stop ends.
+  if (mounted) {
+    readShell(view).editorReturn.handleMounted();
+  }
+
   const initializationId: unknown = message.initializationId;
   if (typeof initializationId !== 'string') {
     return;

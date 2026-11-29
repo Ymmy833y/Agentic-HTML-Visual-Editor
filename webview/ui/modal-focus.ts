@@ -47,6 +47,10 @@ export class ModalFocus {
   // surfaces.
   private returnTarget: Element | undefined;
 
+  // The element that last received focus in the view. Focus has already left it by the time the view
+  // loses focus, so this is what tells the place before leaving.
+  private lastFocused: Element | undefined;
+
   /**
    * @param view The view's window.
    * @param ports The ports for the editor root and the view focus.
@@ -58,6 +62,11 @@ export class ModalFocus {
     // Listened to in the capture phase, so that focus is still trapped when an element inside the
     // surface stops propagation.
     view.document.addEventListener('keydown', (event) => this.handleKeyDown(event), true);
+    // Listened to in the capture phase too, so that the element is recorded even when a listener stops
+    // propagation.
+    view.document.addEventListener('focusin', (event) => {
+      this.lastFocused = event.target instanceof Element ? event.target : undefined;
+    }, true);
     view.addEventListener('focus', () => this.handleViewFocused());
   }
 
@@ -187,8 +196,11 @@ export class ModalFocus {
   }
 
   /**
-   * When the view gains focus, moves focus that is outside the surfaces to the entry of the top
-   * surface.
+   * When the view gains focus, moves focus that is outside the surfaces back to the place before
+   * leaving if it is inside the top surface, and otherwise to the entry of the top surface.
+   *
+   * The frame that hosts the view does not give focus back to the element that had it, so without
+   * this the user would come back to the first field instead of the one they were writing in.
    */
   handleViewFocused(): void {
     const surface = this.readTopSurface();
@@ -198,6 +210,17 @@ export class ModalFocus {
     const active = this.view.document.activeElement;
     if (active !== null && surface.element.contains(active)) {
       return;
+    }
+    const place = this.lastFocused;
+    if (
+      place !== undefined
+      && surface.element.contains(place)
+      && (place instanceof HTMLElement || place instanceof SVGElement)
+    ) {
+      place.focus();
+      if (this.view.document.activeElement === place) {
+        return;
+      }
     }
     surface.entry.focus();
   }
