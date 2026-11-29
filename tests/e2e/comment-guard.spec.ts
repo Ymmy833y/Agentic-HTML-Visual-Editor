@@ -45,6 +45,13 @@ const END_OF_BLOCK = '<p>ab<comment id="c">cd<comment-body>note</comment-body></
 // A comment with empty annotated text.
 const EMPTY_COMMENT = '<p>ab<comment id="c"><comment-body>note</comment-body></comment>ef</p>';
 
+// A comment with a body and a reply, followed by one character that ends the paragraph.
+const LAST_CHARACTER_AFTER_COMMENT = '<p>ab<comment id="c">cd<comment-body>note</comment-body>'
+  + '<comment-reply>reply</comment-reply></comment>.</p>';
+
+// A paragraph whose only visible content is one character after a comment with empty annotated text.
+const ONLY_CHARACTER_AFTER_EMPTY_COMMENT = '<p><comment id="c"><comment-body>note</comment-body></comment>.</p>';
+
 // Threads with a human entry and an AI entry. The entry text has two words because it is selected by dragging.
 const HUMAN_THREAD = '<p>x<comment id="c">ab<comment-body data-author="human" '
   + 'data-updated="2026-01-01T00:00:00.000Z">hello world</comment-body></comment>y</p><p id="tail">tail</p>';
@@ -589,6 +596,170 @@ test.describe('Deleting from the caret keeps entries', () => {
       '<p>x<comment id="o">ab<comment id="i"><comment-body>ni</comment-body></comment>'
       + '<comment-body>no</comment-body></comment>y</p>',
     );
+  });
+
+  test('Backspace on the last character after a comment at the paragraph end removes only that character, keeps the body and reply, and characters typed next go outside the comment', async ({ page }) => {
+    await openCommentEditor(page, LAST_CHARACTER_AFTER_COMMENT);
+    await placeCaretAt(page, at(`${EDITOR_ROOT} p`, 1, 2));
+
+    await page.keyboard.press('Backspace');
+    await page.keyboard.type('X');
+
+    expect(await readBodyHtml(page)).toBe(
+      '<p>ab<comment id="c">cd<comment-body>note</comment-body><comment-reply>reply</comment-reply></comment>X</p>',
+    );
+  });
+
+  test('a backward word delete on the last character after a comment at the paragraph end removes only that character and keeps the body and reply', async ({ page }) => {
+    await openCommentEditor(page, LAST_CHARACTER_AFTER_COMMENT);
+    await placeCaretAt(page, at(`${EDITOR_ROOT} p`, 1, 2));
+
+    await deleteWordBackward(page);
+
+    expect(await readBodyHtml(page)).toBe(
+      '<p>ab<comment id="c">cd<comment-body>note</comment-body><comment-reply>reply</comment-reply></comment></p>',
+    );
+  });
+
+  test('Backspace on the first character after a comment in the middle of a paragraph or after a comment with empty annotated text removes only that character and keeps the comment and its entries', async ({ page }) => {
+    await openCommentEditor(
+      page,
+      '<p id="middle">ab<comment id="c1">cd<comment-body>n1</comment-body></comment>.ef</p>'
+      + '<p id="empty">ab<comment id="c2"><comment-body>n2</comment-body></comment>.ef</p>',
+    );
+
+    for (const id of ['middle', 'empty']) {
+      await placeCaretAt(page, at(`${EDITOR_ROOT} #${id}`, 1, 2));
+      await page.keyboard.press('Backspace');
+    }
+
+    expect([
+      await page.locator(`${EDITOR_ROOT} #middle`).innerHTML(),
+      await page.locator(`${EDITOR_ROOT} #empty`).innerHTML(),
+    ]).toEqual([
+      'ab<comment id="c1">cd<comment-body>n1</comment-body></comment>ef',
+      'ab<comment id="c2"><comment-body>n2</comment-body></comment>ef',
+    ]);
+  });
+
+  test('Delete on the last annotated character from inside, with characters after the comment, removes only that character and keeps the entries', async ({ page }) => {
+    await openCommentEditor(page, BODY);
+    await placeCaretAt(page, at(COMMENT, 1, 0));
+
+    await page.keyboard.press('Delete');
+
+    expect(await readBodyHtml(page)).toBe('<p>ab<comment id="c">c<comment-body>note</comment-body></comment>ef</p>');
+  });
+
+  test('a forward word delete from inside before the last annotated character, with a word after the comment, removes only that character and keeps the entries', async ({ page }) => {
+    await openCommentEditor(page, '<p>ab <comment id="c">cd<comment-body>note</comment-body></comment> ef</p>');
+    await placeCaretAt(page, at(COMMENT, 1, 0));
+
+    // macOS assigns word deletion to Option.
+    await page.keyboard.press(process.platform === 'darwin' ? 'Alt+Delete' : 'Control+Delete');
+
+    expect(await readBodyHtml(page)).toBe('<p>ab <comment id="c">c<comment-body>note</comment-body></comment> ef</p>');
+  });
+
+  test('Delete on the character just before a comment with empty annotated text removes only that character and keeps the comment and its entries', async ({ page }) => {
+    await openCommentEditor(page, EMPTY_COMMENT);
+    await placeCaretAt(page, at(`${EDITOR_ROOT} p`, 1, 0));
+
+    await page.keyboard.press('Delete');
+
+    expect(await readBodyHtml(page)).toBe('<p>a<comment id="c"><comment-body>note</comment-body></comment>ef</p>');
+  });
+
+  test('Backspace on the first annotated character from inside leaves the caret inside the comment, and characters typed next go at the start of the annotated text', async ({ page }) => {
+    await openCommentEditor(page, BODY);
+    await placeCaretAt(page, at(COMMENT, 1, 0));
+
+    await page.keyboard.press('Backspace');
+    await page.keyboard.type('X');
+
+    expect(await readBodyHtml(page)).toBe('<p>ab<comment id="c">Xd<comment-body>note</comment-body></comment>ef</p>');
+  });
+
+  test('Backspace on the only character of a paragraph, after a comment with empty annotated text, keeps the entries and puts a placeholder break at the end of the paragraph', async ({ page }) => {
+    await openCommentEditor(page, ONLY_CHARACTER_AFTER_EMPTY_COMMENT);
+    await placeCaretAt(page, at(`${EDITOR_ROOT} p`, 1, 1));
+
+    await page.keyboard.press('Backspace');
+
+    expect(await readBodyHtml(page)).toBe('<p><comment id="c"><comment-body>note</comment-body></comment><br></p>');
+  });
+
+  test('Delete on the only character of a paragraph, after a comment with empty annotated text, keeps the entries and puts a placeholder break at the end of the paragraph', async ({ page }) => {
+    await openCommentEditor(page, ONLY_CHARACTER_AFTER_EMPTY_COMMENT);
+    await placeCaretAt(page, at(`${EDITOR_ROOT} p`, 0, 1));
+
+    await page.keyboard.press('Delete');
+
+    expect(await readBodyHtml(page)).toBe('<p><comment id="c"><comment-body>note</comment-body></comment><br></p>');
+  });
+
+  test('Backspace on the last annotated character from inside, leaving nothing visible in the paragraph, keeps the entries and puts a placeholder break after the comment', async ({ page }) => {
+    await openCommentEditor(page, '<p><comment id="c">c<comment-body>note</comment-body></comment></p>');
+    await placeCaretAt(page, at(COMMENT, 1, 0));
+
+    await page.keyboard.press('Backspace');
+
+    expect(await readBodyHtml(page)).toBe('<p><comment id="c"><comment-body>note</comment-body></comment><br></p>');
+  });
+
+  test('Backspace on the last annotated character from inside, leaving nothing visible on the line of an item with a nested list, keeps the entries and puts a placeholder break before the nested list', async ({ page }) => {
+    await openCommentEditor(
+      page,
+      '<ul><li><comment id="c">c<comment-body>note</comment-body></comment><ul><li>child</li></ul></li></ul>',
+    );
+    await placeCaretAt(page, at(COMMENT, 1, 0));
+
+    await page.keyboard.press('Backspace');
+
+    expect(await readBodyHtml(page)).toBe(
+      '<ul><li><comment id="c"><comment-body>note</comment-body></comment><br><ul><li>child</li></ul></li></ul>',
+    );
+  });
+
+  test('Backspace on the last annotated character from inside, leaving nothing visible in a details body not wrapped in a paragraph, keeps the entries and puts a placeholder break at the end of the body', async ({ page }) => {
+    await openCommentEditor(
+      page,
+      '<details open=""><summary>t</summary><comment id="c">c<comment-body>note</comment-body></comment></details>',
+    );
+    await placeCaretAt(page, at(COMMENT, 1, 0));
+
+    await page.keyboard.press('Backspace');
+
+    expect(await readBodyHtml(page)).toBe(
+      '<details open=""><summary>t</summary><comment id="c"><comment-body>note</comment-body></comment><br></details>',
+    );
+  });
+
+  test('Backspace on the last annotated character from inside, with an HTML comment and characters after the comment at the start of a paragraph, keeps the entries and puts no placeholder break', async ({ page }) => {
+    await openCommentEditor(page, '<p><comment id="c">c<comment-body>note</comment-body></comment><!-- x -->ef</p>');
+    await placeCaretAt(page, at(COMMENT, 1, 0));
+
+    await page.keyboard.press('Backspace');
+
+    expect(await readBodyHtml(page)).toBe('<p><comment id="c"><comment-body>note</comment-body></comment><!-- x -->ef</p>');
+  });
+
+  test('Backspace on the last annotated character from inside, on the line after a line break, keeps the entries and puts a placeholder break at the end of the line', async ({ page }) => {
+    await openCommentEditor(page, '<p>ab<br><comment id="c">c<comment-body>note</comment-body></comment></p>');
+    await placeCaretAt(page, at(COMMENT, 1, 0));
+
+    await page.keyboard.press('Backspace');
+
+    expect(await readBodyHtml(page)).toBe('<p>ab<br><comment id="c"><comment-body>note</comment-body></comment><br></p>');
+  });
+
+  test('Backspace on the only character after a comment with empty annotated text, on the line after a line break, keeps the entries and puts a placeholder break at the end of the line', async ({ page }) => {
+    await openCommentEditor(page, '<p>ab<br><comment id="c"><comment-body>note</comment-body></comment>.</p>');
+    await placeCaretAt(page, at(`${EDITOR_ROOT} p`, 1, 3));
+
+    await page.keyboard.press('Backspace');
+
+    expect(await readBodyHtml(page)).toBe('<p>ab<br><comment id="c"><comment-body>note</comment-body></comment><br></p>');
   });
 });
 

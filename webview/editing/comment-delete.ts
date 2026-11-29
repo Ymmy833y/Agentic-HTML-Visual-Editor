@@ -1,10 +1,10 @@
 import { COMMENT_TAG_NAME } from '../../common/index';
-import { containsNode, findBlock } from './block';
+import { INLINE_RUN_TAG_NAMES, containsNode, findBlock, isHtmlWhitespaceOnly, isInsidePre } from './block';
 import type { BlockRewriteProgress } from './block-format';
 import { deleteRangeKeepingNodes } from './block-merge';
 import { placeCaret } from './caret';
 import { readDeletionExtent } from './code-block-guard';
-import { readCommentEdge, readCommentEdgePosition, readPartialComments } from './comment-edge';
+import { isCommentTouchingRange, readCommentEdge, readCommentEdgePosition, readPartialComments } from './comment-edge';
 import type { CommentEdge, CommentEdgeSide } from './comment-edge';
 import { readCommentEntries } from './comment-read';
 import { readDeleteKind } from './delete-rule';
@@ -14,6 +14,9 @@ import type { DiagnosticReporter, InputRule } from './input-dispatcher';
 import type { NodeBoundary } from '../selection/selection-position';
 
 const NO_KEEP: RangeDeleteKeep = { emptiedElements: [], keptNodes: [] };
+
+// Elements other than non-whitespace text that count as visible content of a line. Entries are not displayed, so they are left out first.
+const VISIBLE_ELEMENT_SELECTOR = 'img, br';
 
 /**
  * A record that tells later rules, within the same input, that an outward delete was shifted to the outside neighbor.
@@ -105,7 +108,8 @@ export function createCommentShiftRule(record: CommentShiftRecord, reportDiagnos
  * Creates the rule that, among collapsed deletes no earlier rule took over, deletes those involving comments while keeping entries.
  *
  * The default delete removes entries from the end side both backward and forward, and at word granularity removes a word crossing the boundary together with the comment.
- * So deletes from a comment edge and deletes crossing a boundary are not passed to the default.
+ * It also widens a range that touches a comment edge over the hidden entries next to it. So deletes from a comment edge and deletes whose range crosses or touches
+ * a boundary are not passed to the default.
  *
  * @param record The comment shift record.
  * @param reportDiagnostic The diagnostic reporter for maintainers.
@@ -132,13 +136,15 @@ export function createCommentRemoveRule(record: CommentShiftRecord, reportDiagno
       // A crossing delete removes only one visible character on the other side, even at word granularity.
       const extent = readDeletionExtent(root, range, step.kind === 'crossing' ? { ...kind, granularity: 'character' } : kind);
       if (extent === undefined) {
-        // At a comment edge the default delete would remove entries, so do not pass it on. Away from an edge, the default delete does not reach entries.
+        // At a comment edge the default delete would remove entries, so do not pass it on. Away from an edge, a missing range means nothing can be deleted there.
         return atEdge ? 'consumed' : 'pass';
       }
       let target = extent;
       if (step.kind === 'clamp') {
         const clamped = clampAtCommentBoundary(extent, caret);
-        if (clamped === undefined && !step.atEdge) {
+        // The default delete widens a range that touches a comment edge over the hidden entries next to it (or over a whole comment
+        // without visible content), so only a range away from every comment edge is passed on.
+        if (clamped === undefined && !step.atEdge && !isCommentTouchingRange(extent, root)) {
           return 'pass';
         }
         target = clamped ?? extent;
@@ -150,6 +156,7 @@ export function createCommentRemoveRule(record: CommentShiftRecord, reportDiagno
       const position = step.placeAt === undefined
         ? { container: target.startContainer, offset: target.startOffset }
         : readCommentEdgePosition(step.placeAt.comment, 'outside', step.placeAt.side);
+      fillEntryOnlyLine(root, position);
       placeCaret(position.container, position.offset);
       range.setStart(position.container, position.offset);
       range.collapse(true);
@@ -306,6 +313,108 @@ function readCaret(range: Range): NodeBoundary {
  */
 function readOutsideNeighbor(edge: CommentEdge | undefined): CommentOutsideNeighbor | undefined {
   return edge?.place === 'outside' ? { comment: edge.comment, side: edge.side } : undefined;
+}
+
+/**
+ * Puts a placeholder break at the end of the line holding a position when nothing visible is left on it, not counting entries.
+ *
+ * Entries are not displayed, so a line left with only entries has no height and looks gone. The line is the part of the run after the last
+ * break before the position: the content of block children, such as the nested list of an item, and the text before a break are on other
+ * lines and do not keep this one. A break after the position counts as visible content, because it already gives the line its height.
+ * Inside `pre` no placeholder is put, because the break would land outside `code` and change the shape of the code block.
+ *
+ * @param root The editor root.
+ * @param position The position the caret is placed at after deleting. It stays before the placeholder.
+ */
+function fillEntryOnlyLine(root: Element, position: NodeBoundary): void {
+  if (isInsidePre(position.container, root)) {
+    return;
+  }
+  const run = readRunAt(findBlock(position.container, root) ?? root, position);
+  const first = run.at(0);
+  const last = run.at(-1);
+  if (first === undefined || last === undefined) {
+    return;
+  }
+  const line = root.ownerDocument.createRange();
+  line.setStartBefore(first);
+  line.setEnd(position.container, position.offset);
+  const previous = run.flatMap((node) => readLineBreaks(node)).filter((element) => containsNode(line, element)).at(-1);
+  if (previous !== undefined) {
+    line.setStartAfter(previous);
+  }
+  line.setEndAfter(last);
+  const content = line.cloneContents();
+  for (const entry of content.querySelectorAll(`${COMMENT_TAG_NAME.body}, ${COMMENT_TAG_NAME.reply}`)) {
+    entry.remove();
+  }
+  if (!isHtmlWhitespaceOnly(content.textContent ?? '') || content.querySelector(VISIBLE_ELEMENT_SELECTOR) !== null) {
+    return;
+  }
+  last.after(root.ownerDocument.createElement('br'));
+}
+
+/**
+ * Returns the line breaks in a node of a run, in document order. Changes neither the tree nor the selection.
+ *
+ * Breaks in entries are left out, because entries are not displayed and their breaks end no line.
+ *
+ * @param node The node of the run.
+ * @returns The `br` elements.
+ */
+function readLineBreaks(node: ChildNode): Element[] {
+  if (!(node instanceof Element)) {
+    return [];
+  }
+  const breaks: Element[] = node.localName === 'br' ? [node] : [...node.querySelectorAll('br')];
+  return breaks.filter((element) => element.closest(`${COMMENT_TAG_NAME.body}, ${COMMENT_TAG_NAME.reply}`) === null);
+}
+
+/**
+ * Returns the run of the block's children around a position, in document order. Changes neither the tree nor the selection.
+ *
+ * A child that is neither text, an HTML comment nor an inline element, such as a block child or a `summary`, ends the run.
+ *
+ * @param block The block holding the position, or the editor root.
+ * @param position The position.
+ * @returns The nodes of the run. Empty when no child at the position belongs in a run.
+ */
+function readRunAt(block: Element, position: NodeBoundary): ChildNode[] {
+  let member: ChildNode | null;
+  if (position.container === block) {
+    const before = block.childNodes[position.offset - 1] ?? null;
+    member = isRunMember(before) ? before : block.childNodes[position.offset] ?? null;
+  } else {
+    member = [...block.childNodes].find((child) => child.contains(position.container)) ?? null;
+  }
+  if (!isRunMember(member)) {
+    return [];
+  }
+  let first = member;
+  while (isRunMember(first.previousSibling)) {
+    first = first.previousSibling;
+  }
+  const run: ChildNode[] = [];
+  for (let current: ChildNode | null = first; isRunMember(current); current = current.nextSibling) {
+    run.push(current);
+  }
+  return run;
+}
+
+/**
+ * Returns whether a node belongs in a run.
+ *
+ * Elements are counted with the same set as the bare runs that ensuring a target wraps, so a run ends where the block children begin.
+ * HTML comments belong in it too: they render nothing, so the text on both sides of one stays on the same line.
+ *
+ * @param node The node to inspect.
+ * @returns `true` for text, an HTML comment, or an element that belongs in a run.
+ */
+function isRunMember(node: ChildNode | null): node is ChildNode {
+  if (node instanceof Text || node instanceof Comment) {
+    return true;
+  }
+  return node instanceof Element && INLINE_RUN_TAG_NAMES.has(node.localName);
 }
 
 /**
