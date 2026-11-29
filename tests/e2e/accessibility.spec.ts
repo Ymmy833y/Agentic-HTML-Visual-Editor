@@ -6,6 +6,7 @@ import type { EncodedSelection } from '../../common/index';
 import { ACTION_DIALOG_ELEMENT_ID } from '../../webview/ui/action-dialog';
 import type { ActionDialogResult, ActionDialogSpec } from '../../webview/ui/action-dialog';
 import { BLOCK_KIND_MESSAGE_KEY, BLOCK_TYPE_MENU_CLASS } from '../../webview/ui/block-type-menu';
+import { COMMENT_POPUP_ELEMENT_ID } from '../../webview/ui/comment-popup';
 import { EDITOR_ROOT_LABEL_ELEMENT_ID } from '../../webview/ui/editor-root-label';
 import { FLOATING_MENU_ELEMENT_ID } from '../../webview/ui/floating-menu';
 import { INPUT_STOP_REASON } from '../../webview/ui/input-stop';
@@ -25,6 +26,7 @@ import {
 } from './helpers/page';
 
 const BODY = '\n<p>abcd</p>\n';
+const COMMENTED_BODY = '\n<p>x<comment id="c-1">abcd<comment-body>note</comment-body></comment>y</p>\n';
 const PROLOGUE = '<!DOCTYPE html>\n<html><body>';
 const EPILOGUE = '</body></html>';
 
@@ -43,6 +45,9 @@ const AFTER_TOOLTIP_DELAY_MS = TOOLTIP_DELAY_MS + 150;
 const SIDEBAR_LABEL = 'toolbar.sidebar';
 const SAVE_LABEL = 'toolbar.save';
 const BLOCK_TYPE_LABEL = 'toolbar.blockType';
+const REPLY_FIELD_LABEL = 'commentThread.replyField';
+
+const REPLY_FIELD = `#${COMMENT_POPUP_ELEMENT_ID} [role="textbox"][aria-label="${REPLY_FIELD_LABEL}"]`;
 
 // The view decides the primary modifier from the userAgent, but the Desktop Chrome descriptor returns
 // a Windows userAgent regardless of the OS. The browser's default format keys follow the running OS,
@@ -69,6 +74,8 @@ declare global {
     __accessibilityDialogResults?: ActionDialogResult[];
     /** The record of overlay actions that were pressed. */
     __accessibilityOverlayActions?: string[];
+    /** Whether the editor root has received focus since the record was started. */
+    __editorRootFocused?: boolean;
   }
 }
 
@@ -912,7 +919,7 @@ test.describe('returning while the view does not have focus', () => {
     expect(await readCaretPrefix(view)).toBe('\nab');
   });
 
-  test('on the framed page, focusing a fixed toolbar item after a deferral and returning to the view discards the deferred return, leaving focus on the item', async ({ page }) => {
+  test('on the framed page, focusing a fixed toolbar item after a deferral, then leaving the view and returning, puts focus back on the item rather than on the editor root', async ({ page }) => {
     const view = await openFramedView(page, BODY);
     await stopWhileAway(page, view);
 
@@ -924,7 +931,186 @@ test.describe('returning while the view does not have focus', () => {
     await leaveView(page, view);
     await returnToView(view);
 
-    expect(await view.evaluate(() => document.activeElement === document.body)).toBe(true);
+    await expect(toolbarItem(view, TOOLBAR_SLOT.blockType)).toBeFocused();
+  });
+});
+
+test.describe('returning to the place before leaving the view', () => {
+  test('on the framed page, after leaving from the editor root and returning to the view, typed text goes in at the caret position from before leaving', async ({ page }) => {
+    const view = await openFramedView(page, BODY);
+    await placeCaretAt(view, `${EDITOR_ROOT} p`, 2);
+    await leaveView(page, view);
+    await returnToView(view);
+
+    await page.keyboard.type('x');
+
+    expect(await readBody(view)).toBe('\n<p>abxcd</p>\n');
+  });
+
+  test('on the framed page, after leaving from a fixed toolbar item and returning to the view, focus goes back to that item', async ({ page }) => {
+    const view = await openFramedView(page, BODY);
+    await placeCaretAt(view, `${EDITOR_ROOT} p`, 2);
+    await page.keyboard.press('Alt+F10');
+    await expect(toolbarItem(view, TOOLBAR_SLOT.sidebar)).toBeFocused();
+    await leaveView(page, view);
+
+    await returnToView(view);
+
+    await expect(toolbarItem(view, TOOLBAR_SLOT.sidebar)).toBeFocused();
+  });
+
+  test('on the framed page, mounting while the view has focus lets typed text go in at the start of the document', async ({ page }) => {
+    const view = await openFramedWebviewHost(page);
+    await returnToView(view);
+    await sendToFrame(view, {
+      type: HOST_TO_VIEW_MESSAGE_TYPE.initialize,
+      text: `${PROLOGUE}${BODY}${EPILOGUE}`,
+      documentUri: '',
+      resourceRootUri: '',
+    });
+
+    await page.keyboard.type('x');
+
+    expect(await readBody(view)).toBe('\n<p>xabcd</p>\n');
+  });
+
+  test('on the framed page, when the view gains focus for the first time after mounting without it, typed text goes in at the start of the document', async ({ page }) => {
+    const view = await openFramedView(page, BODY);
+    await returnToView(view);
+
+    await page.keyboard.type('x');
+
+    expect(await readBody(view)).toBe('\n<p>xabcd</p>\n');
+  });
+
+  test('on the framed page, mounting while the outside field has focus leaves the following keystrokes in the outside field', async ({ page }) => {
+    const view = await openFramedWebviewHost(page);
+    await page.locator(OUTSIDE_FIELD).focus();
+    await sendToFrame(view, {
+      type: HOST_TO_VIEW_MESSAGE_TYPE.initialize,
+      text: `${PROLOGUE}${BODY}${EPILOGUE}`,
+      documentUri: '',
+      resourceRootUri: '',
+    });
+
+    await page.keyboard.type('x');
+
+    expect([await page.locator(OUTSIDE_FIELD).inputValue(), await readBody(view)]).toEqual(['x', BODY]);
+  });
+
+  test('on the framed page, when the block type menu that had focus closes while away, returning to the view puts focus on the editor root', async ({ page }) => {
+    const view = await openFramedView(page, BODY);
+    await placeCaretAt(view, `${EDITOR_ROOT} p`, 2);
+    await settleFollow(view);
+    await page.keyboard.press('Alt+F10');
+    // From the sidebar button, past save, to the block type item.
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('Enter');
+    await expect(menuItem(view, BLOCK_KIND_MESSAGE_KEY.paragraph)).toBeFocused();
+    await leaveView(page, view);
+    await view.evaluate(() => window.__uiShellProbe?.()?.activation.closePopup());
+
+    await returnToView(view);
+
+    await expect(view.locator(EDITOR_ROOT)).toBeFocused();
+  });
+
+  test('on the framed page, returning to the view during a blank overlay that went up while away moves no focus during the stop, and the caret comes back to where it was before leaving when the stop ends', async ({ page }) => {
+    const view = await openFramedView(page, BODY);
+    await placeCaretAt(view, `${EDITOR_ROOT} p`, 2);
+    await leaveView(page, view);
+    await presentOverlay(view, INPUT_STOP_REASON.saveRoundTrip);
+
+    await returnToView(view);
+    const duringStop = await view.evaluate(() => document.activeElement === document.body);
+    await dismissOverlay(view, INPUT_STOP_REASON.saveRoundTrip);
+    await page.keyboard.type('x');
+
+    expect([duringStop, await readBody(view)]).toEqual([true, '\n<p>abxcd</p>\n']);
+  });
+
+  test('on the framed page, when an overlay with content that went up while away goes down after returning to the view, focus and the caret position from before leaving return to the editor root', async ({ page }) => {
+    const view = await openFramedView(page, BODY);
+    await placeCaretAt(view, `${EDITOR_ROOT} p`, 2);
+    await leaveView(page, view);
+    await presentOverlay(view, INPUT_STOP_REASON.sendFailure, { heading: 'Failed', actions: ['Retry'] });
+    await returnToView(view);
+    await expect(view.locator(OVERLAY)).toBeFocused();
+
+    await dismissOverlay(view, INPUT_STOP_REASON.sendFailure);
+
+    await expect(view.locator(EDITOR_ROOT)).toBeFocused();
+    expect(await readCaretPrefix(view)).toBe('\nab');
+  });
+
+  test('on the framed page, pressing another paragraph after leaving the view puts typed text where it was pressed, not where the caret was before leaving', async ({ page }) => {
+    const view = await openFramedView(page, '\n<p>abcd</p>\n<p>efgh</p>\n');
+    // At its default size the frame is so small that the toolbar covers the paragraphs, so it is enlarged to press one.
+    await page.locator('iframe').evaluate((frame) => {
+      frame.style.width = '800px';
+      frame.style.height = '400px';
+    });
+    await placeCaretAt(view, `${EDITOR_ROOT} p`, 2);
+    await leaveView(page, view);
+
+    // The middle of the paragraph is past the end of its text, so the caret goes to the end of the line.
+    await view.locator(`${EDITOR_ROOT} p`).nth(1).click();
+    await page.keyboard.type('x');
+
+    expect(await readBody(view)).toBe('\n<p>abcd</p>\n<p>efghx</p>\n');
+  });
+
+  test('on the framed page, after an overlay with content goes down and puts focus back on a fixed toolbar item, leaving the view and returning puts focus back on that item', async ({ page }) => {
+    const view = await openFramedView(page, BODY);
+    await placeCaretAt(view, `${EDITOR_ROOT} p`, 2);
+    await page.keyboard.press('Alt+F10');
+    await presentOverlay(view, INPUT_STOP_REASON.sendFailure, { heading: 'Failed', actions: ['Retry'] });
+    await expect(view.locator(OVERLAY)).toBeFocused();
+    await leaveView(page, view);
+    await returnToView(view);
+    await dismissOverlay(view, INPUT_STOP_REASON.sendFailure);
+    await expect(toolbarItem(view, TOOLBAR_SLOT.sidebar)).toBeFocused();
+
+    await leaveView(page, view);
+    await returnToView(view);
+
+    await expect(toolbarItem(view, TOOLBAR_SLOT.sidebar)).toBeFocused();
+  });
+
+  test('on the framed page, closing an action dialog opened from a fixed toolbar item after leaving the view and returning puts focus back on the item without passing through the editor root', async ({ page }) => {
+    const view = await openFramedView(page, BODY);
+    await placeCaretAt(view, `${EDITOR_ROOT} p`, 2);
+    await page.keyboard.press('Alt+F10');
+    await openActionDialog(view);
+    await leaveView(page, view);
+    await returnToView(view);
+    await view.evaluate((rootSelector) => {
+      window.__editorRootFocused = false;
+      document.querySelector(rootSelector)?.addEventListener('focusin', () => {
+        window.__editorRootFocused = true;
+      });
+    }, EDITOR_ROOT);
+
+    await page.keyboard.press('Escape');
+
+    await expect(toolbarItem(view, TOOLBAR_SLOT.sidebar)).toBeFocused();
+    expect(await view.evaluate(() => window.__editorRootFocused)).toBe(false);
+  });
+
+  test('on the framed page, after leaving from the reply field of a comment and returning to the view, typed text goes in at the caret position in the field from before leaving', async ({ page }) => {
+    const view = await openFramedView(page, COMMENTED_BODY);
+    await placeCaretAt(view, `${EDITOR_ROOT} comment`, 2);
+    await page.keyboard.press('Alt+Enter');
+    await expect(view.locator(REPLY_FIELD)).toBeFocused();
+    await page.keyboard.type('abc');
+    await page.keyboard.press('ArrowLeft');
+    await leaveView(page, view);
+    await returnToView(view);
+
+    await page.keyboard.type('x');
+
+    await expect(view.locator(REPLY_FIELD)).toHaveText('abxc');
   });
 });
 
@@ -1345,6 +1531,28 @@ test.describe('focus management of modal surfaces', () => {
 
     expect(outsideKept).toBe(true);
     await expect(view.locator(OVERLAY)).toBeFocused();
+  });
+
+  test('on the framed page, after leaving from the second field of an action dialog and returning to the view, focus goes back to that field', async ({ page }) => {
+    const view = await openFramedView(page, BODY);
+    await placeCaretAt(view, `${EDITOR_ROOT} p`, 2);
+    await openActionDialog(view, {
+      title: 'Image',
+      fields: [
+        { name: 'path', label: 'Path', initialValue: '' },
+        { name: 'alt', label: 'Alt', initialValue: '' },
+      ],
+      confirmLabel: 'OK',
+      cancelLabel: 'Cancel',
+    });
+    const second = view.locator(`${DIALOG} input`).nth(1);
+    await page.keyboard.press('Tab');
+    await expect(second).toBeFocused();
+    await leaveView(page, view);
+
+    await returnToView(view);
+
+    await expect(second).toBeFocused();
   });
 
   test('on the framed page, the outside field keeps focus when an overlay with content goes down while it has focus', async ({ page }) => {
