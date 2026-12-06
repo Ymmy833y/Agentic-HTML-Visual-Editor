@@ -223,7 +223,7 @@
     "@vscode/test-cli": "^0.0.15",
     "@vscode/test-electron": "^3.1.0",
     "@vscode/test-web": "^0.0.81",
-    "esbuild": "^0.25.0",
+    "esbuild": "^0.28.2",
     "eslint": "^10.5.0",
     "jsdom": "^26.0.0",
     "pdfjs-dist": "6.4.299",
