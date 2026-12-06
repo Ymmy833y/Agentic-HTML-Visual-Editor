@@ -854,9 +854,9 @@ export class SaveCoordinator {
   /**
    * Receives that VS Code is about to rename or move the source file.
    *
-   * Until whether to follow the move is decided, a source that cannot be read is recorded without telling the user, and
-   * a save whose source was read before this point does not write: landing after the move, its write would create the
-   * old file again. VS Code does not tell extensions when a rename fails, so only that decision ends this.
+   * Source read and buffer-follow failures go to the diagnostic log while the move is pending. A save that read
+   * the source before this point skips writing to avoid recreating the old file. VS Code reports successful renames,
+   * so the handover decision ends this state.
    */
   beginSourceMove(): void {
     this.sourceMoving = true;
@@ -1289,7 +1289,11 @@ export class SaveCoordinator {
       return;
     }
     if (resolution.kind !== 'resolved') {
-      await this.reportResolutionFailure(resolution, 'reconciling the source change');
+      // Source reconciliation runs in the operation queue. A notification can stay open while a rename is waiting
+      // in that queue to hand over the document.
+      void this.reportResolutionFailure(resolution, 'reconciling the source change').catch((error: unknown) => {
+        this.host.reportInternalError(`Could not report a source change reconcile failure: ${String(error)}`);
+      });
       return;
     }
 
@@ -2150,21 +2154,19 @@ export class SaveCoordinator {
       this.notifyDirtyTextBuffer(`Skipped ${during} because the text buffer has unsaved edits`);
       return;
     }
-    if (resolution.kind === 'unreadable') {
-      if (this.sourceMoving) {
-        // The file is moving away, and following the move takes care of it.
-        this.host.reportInternalError(`${resolution.cause} while ${during}, as the file is being moved`);
-        return;
-      }
-      await this.host.reportUserError('syncFailed.message', `${resolution.cause} while ${during}`);
+    const detail = resolution.kind === 'unreadable'
+      ? resolution.cause
+      : 'The text buffer did not catch up with the last write in time';
+    const cause = `${detail} while ${during}`;
+    if (this.sourceMoving) {
+      // The buffer for the old URI may disappear or stop following the file while it moves.
+      this.host.reportInternalError(`${cause}, as the file is being moved`);
       return;
     }
-    if (resolution.kind === 'followTimeout') {
-      await this.host.reportUserError(
-        'bufferFollowTimeout.message',
-        `The text buffer did not catch up with the last write in time while ${during}`,
-      );
-    }
+    await this.host.reportUserError(
+      resolution.kind === 'unreadable' ? 'syncFailed.message' : 'bufferFollowTimeout.message',
+      cause,
+    );
   }
 
   /**

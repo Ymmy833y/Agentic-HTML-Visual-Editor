@@ -176,10 +176,19 @@ async function rename(oldUri: vscode.Uri, newUri: vscode.Uri, overwrite = false)
 
 /** Waits until the tab of the new file has taken over and the tab of the old file has closed. */
 async function waitForFollow(oldUri: vscode.Uri, newUri: vscode.Uri): Promise<void> {
-  await waitUntil(
-    () => findCustomTab(newUri) !== undefined && findCustomTab(oldUri) === undefined,
-    'the WYSIWYG tab followed the rename',
-  );
+  try {
+    await waitUntil(
+      () => findCustomTab(newUri) !== undefined && findCustomTab(oldUri) === undefined,
+      'the WYSIWYG tab followed the rename',
+    );
+  } catch (error) {
+    const { logLines } = (await api()).readDiagnosticInspection();
+    throw new Error([
+      `Old tab open: ${findCustomTab(oldUri) !== undefined}`,
+      `New tab open: ${findCustomTab(newUri) !== undefined}`,
+      ...logLines,
+    ].join('\n'), { cause: error });
+  }
 }
 
 async function revertDirtyTextEditors(): Promise<void> {
@@ -354,8 +363,12 @@ describe('following a file renamed or moved while open in the visual editor', ()
     await waitUntil(() => findCustomTab(newUri)?.isDirty === true, 'undo left the save point');
 
     assert.deepStrictEqual(
-      { viewText: await readViewText(newUri), file: await readFileText(newUri) },
-      { viewText: INITIAL_TEXT, file: SAVED_TEXT },
+      {
+        viewText: await readViewText(newUri),
+        file: await readFileText(newUri),
+        notifications: (await api()).readDiagnosticInspection().notifications,
+      },
+      { viewText: INITIAL_TEXT, file: SAVED_TEXT, notifications: [] },
     );
   });
 

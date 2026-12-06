@@ -2885,6 +2885,27 @@ describe('writing a skeleton to a blank document', () => {
 });
 
 describe('a source file that VS Code renames or moves', () => {
+  it('hands over the document while a notification from an earlier reconciliation is open', async () => {
+    const harness = createHarness();
+    harness.syncState.initialize(DISK_TEXT);
+    harness.setBufferReadable(false);
+    const closeNotices = harness.holdUserErrors();
+
+    try {
+      await harness.reconcile('textBufferChange');
+      expect(harness.notifications).toEqual(['syncFailed.message']);
+
+      harness.coordinator.beginSourceMove();
+      const handOver = vi.fn(() => Promise.resolve(true));
+      const move = harness.coordinator.moveSource(handOver);
+
+      await vi.waitFor(() => expect(handOver).toHaveBeenCalledOnce());
+      expect(await move).toBe('handedOver');
+    } finally {
+      closeNotices();
+    }
+  });
+
   it('records a source that cannot be read while the file is moving, without telling the user', async () => {
     const harness = createHarness();
     harness.syncState.initialize(DISK_TEXT);
