@@ -43,6 +43,7 @@ export const MESSAGE_KEYS = [
   'restore.deleteFailed.message',
   'restore.retry',
   'restore.discard',
+  'sourceMove.notFollowed.message',
   'restoreFailure.heading',
   'restoreFailure.backupUnreadable',
   'restoreFailure.sourceUnavailable',

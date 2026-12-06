@@ -117,6 +117,15 @@ export class DocumentHistoryState {
     return this.currentPointId;
   }
 
+  /**
+   * The save point, read when the history moves to the document of a renamed file.
+   *
+   * @returns The saved point, or `undefined` once a new edit discarded the branch that contained it.
+   */
+  savePoint(): HistoryPointId | undefined {
+    return this.saveBranchValid ? this.savedPointId : undefined;
+  }
+
   /** Enters protection. Later calls do not change the state. */
   enterProtection(): void {
     this.protection = true;

@@ -43,6 +43,7 @@
   "restore.deleteFailed.message": "The visual editor could not delete a backup that is no longer needed. It will try again the next time it starts ({location}).",
   "restore.retry": "Retry",
   "restore.discard": "Discard Backup and Open",
+  "sourceMove.notFollowed.message": "The file was renamed or moved, but the visual editor could not follow it. Your edits are still in the view; use Save As to write them to a file.",
   "restoreFailure.heading": "Your unsaved edits couldn't be restored from the backup.",
   "restoreFailure.backupUnreadable": "The backup couldn't be read. If retrying doesn't open it, discard the backup to open the file's current contents.",
   "restoreFailure.sourceUnavailable": "A text editor for this file has unsaved edits, or the file couldn't be read. Save or revert the file in the text editor, then retry.",

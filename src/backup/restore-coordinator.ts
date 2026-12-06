@@ -54,6 +54,39 @@ export interface RestoreBasis {
   readonly lineEnding: LineEnding;
 }
 
+/** How a handover from the document of a renamed file ended. */
+export type SourceHandoverOutcome =
+  /** The view shows the carried full text, and the dirty state and the history are attached. */
+  | 'connected'
+  /** The view did not confirm the display, so nothing was attached. */
+  | 'notShown'
+  /** The view shows the carried full text, but attaching the rest failed. */
+  | 'notConnected';
+
+/**
+ * What the document of a renamed file hands to the document that opens the new file.
+ *
+ * It comes from a live document rather than a backup, so it is shown as it is, without a merge, and adopts no backup.
+ */
+export interface SourceHandover {
+  /** The full text the view of the renamed file showed (LF). */
+  readonly text: string;
+
+  /**
+   * Attaches the carried line ending, sync state, retained copy and history to this document.
+   *
+   * @returns Whether everything was attached.
+   */
+  connect(): Promise<boolean>;
+
+  /**
+   * Receives how the handover ended. Called exactly once.
+   *
+   * @param outcome How it ended.
+   */
+  settle(outcome: SourceHandoverOutcome): void;
+}
+
 /**
  * What became of the backup whose id made the document dirty, told to the user when the mark could not be cleared.
  *
@@ -148,6 +181,13 @@ export interface RestoreHost {
   reloadView(): void;
 
   /**
+   * Takes the handover that waits for this document when it opens a renamed file. Returns it only once.
+   *
+   * @returns The handover, or `undefined` for a document opened in any other way.
+   */
+  takeHandover(): SourceHandover | undefined;
+
+  /**
    * Notifies with the backup location and the retry and discard actions. Does not wait.
    *
    * @param location The remaining backup location, or `undefined` if unknown.
@@ -230,6 +270,15 @@ export class RestoreCoordinator {
   async initializeView(): Promise<InitializeMessage | undefined> {
     for (;;) {
       const running = this.running;
+      if (running === undefined && this.restoreProgress === 'notStarted') {
+        // A document that opens a renamed file shows what the old view held. Loading a backup instead would lay older
+        // content over edits the user is still looking at.
+        const handover = this.host.takeHandover();
+        if (handover !== undefined) {
+          await this.runHandover(handover);
+          return undefined;
+        }
+      }
       const decision = decideRestoreMount({
         kind: 'viewReady',
         retainedCopy: this.host.readRetainedCopy(),
@@ -281,6 +330,80 @@ export class RestoreCoordinator {
       this.running = undefined;
       settle();
     }
+  }
+
+  /**
+   * Shows the full text carried from the document of a renamed file and attaches the rest, as one running settlement.
+   *
+   * Saves wait for it as they wait for a restore: a save before the history is attached would take its save point
+   * where the carried history does not expect it.
+   *
+   * The old document waits for the outcome with no limit once the handover is taken, so an error settles it too. How
+   * far the display and the attaching went is then unknown, so it settles as not connected, which keeps both tabs.
+   *
+   * @param handover The handover taken for this document.
+   */
+  private async runHandover(handover: SourceHandover): Promise<void> {
+    let settle = (): void => undefined;
+    this.running = new Promise<void>((resolve) => {
+      settle = resolve;
+    });
+    let outcome: SourceHandoverOutcome = 'notConnected';
+    try {
+      outcome = await this.displayHandover(handover);
+    } catch (error) {
+      this.host.reportInternalError(`Could not finish the handover from the renamed file: ${String(error)}`);
+    } finally {
+      this.running = undefined;
+      settle();
+      handover.settle(outcome);
+    }
+  }
+
+  /**
+   * Displays the carried full text with input stopped, confirms the display, attaches the rest, and lets input resume.
+   *
+   * @param handover The handover taken for this document.
+   * @returns How the handover ended.
+   */
+  private async displayHandover(handover: SourceHandover): Promise<SourceHandoverOutcome> {
+    const initializationId = `handover-${this.nextInitializationId}`;
+    this.nextInitializationId += 1;
+
+    let base: InitializeMessage;
+    try {
+      base = await this.host.buildRestoreInitialization(handover.text);
+    } catch (error) {
+      this.host.reportInternalError(`Could not build the initialization of the carried full text: ${String(error)}`);
+      return 'notShown';
+    }
+
+    const confirmed = new Promise<DisplayOutcome>((resolve) => {
+      this.displayWait = { initializationId, settle: resolve };
+    });
+    await this.host.postToView({ ...base, initializationId, restoring: true });
+
+    const expiry = startExpiry(DISPLAY_CONFIRM_TIMEOUT_MS);
+    let outcome: DisplayOutcome;
+    try {
+      outcome = await Promise.race([confirmed, expiry.expired]);
+    } finally {
+      expiry.cancel();
+    }
+    this.displayWait = undefined;
+    if (outcome !== 'shown') {
+      this.host.reportInternalError(`Could not display the carried full text: ${outcome}`);
+      return 'notShown';
+    }
+
+    if (!(await handover.connect())) {
+      // Input stays stopped: the view shows content whose dirty state and history are not attached.
+      this.host.reportInternalError('Could not attach the carried full text to the dirty state and the history');
+      return 'notConnected';
+    }
+    this.restoreProgress = 'restored';
+    await this.host.postToView({ type: HOST_TO_VIEW_MESSAGE_TYPE.restoreCompleted });
+    return 'connected';
   }
 
   /**

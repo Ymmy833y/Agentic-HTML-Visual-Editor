@@ -21,6 +21,10 @@ const RESTORE_ENTRY_UNIT_ID = 'restore';
 // hexadecimal, so it never collides with an id issued by the view either.
 const CONFLICT_CHOICE_ENTRY_UNIT_ID_PREFIX = 'conflict-choice-';
 
+// The prefix of the edit unit ids of entries taken over from the document of a renamed file, completed by the point id
+// for the same reason as above. The new view issues its own ids, and a shared id would settle a carried entry.
+const ADOPTED_ENTRY_UNIT_ID_PREFIX = 'moved-';
+
 /** Operations that can be delegated to a standard command. */
 export const STANDARD_COMMAND_KIND = {
   save: 'save',
@@ -54,6 +58,22 @@ export interface HistoryEntryRecord {
   readonly previousPointId: HistoryPointId;
   before: EditSnapshot;
   after: EditSnapshot;
+}
+
+/**
+ * The history that the document of a renamed file hands to the document that opens the new file.
+ *
+ * Only the entries VS Code can undo are carried. VS Code offers no way to put entries on its redo side, short of running
+ * undo on the active editor, which in the explorer would undo the rename itself.
+ */
+export interface HistoryHandover {
+  /** The endpoints of the entries VS Code can undo, oldest first. */
+  readonly entries: readonly RecordedEndpoints[];
+  /**
+   * How many of those entries lie before the save point, or `undefined` when the save point is not among them: it is on
+   * the redo side, or a new edit discarded its branch.
+   */
+  readonly savedCount: number | undefined;
 }
 
 /** Result of applying history to the view. */
@@ -576,6 +596,90 @@ export class EditHistoryCoordinator {
   }
 
   /**
+   * Reads the entries VS Code can undo and where the save point lies among them, for the document of the new file.
+   *
+   * The entries are found by walking from the current point to the point each entry came from, so entries on the redo
+   * side and on a discarded branch are left out. The walk stops at the point the document started from, or at the
+   * baseline a Revert or a recovery made.
+   *
+   * @returns The handover, or `undefined` while protected, with an unsettled edit unit, or after disposal.
+   */
+  readHandover(): HistoryHandover | undefined {
+    if (this.disposed || this.historyState.isProtected() || this.tracker.hasUnsettledUnit()) {
+      return undefined;
+    }
+
+    const byPoint = new Map<HistoryPointId, HistoryEntryRecord>();
+    for (const record of this.entries.values()) {
+      byPoint.set(record.pointId, record);
+    }
+    const path: HistoryEntryRecord[] = [];
+    let bottom = this.historyState.currentPoint();
+    for (let record = byPoint.get(bottom); record !== undefined; record = byPoint.get(bottom)) {
+      path.unshift(record);
+      bottom = record.previousPointId;
+    }
+
+    const savePoint = this.historyState.savePoint();
+    const savedIndex = path.findIndex((record) => record.pointId === savePoint);
+    let savedCount: number | undefined;
+    if (savePoint !== undefined && savePoint === bottom) {
+      savedCount = 0;
+    } else if (savedIndex !== -1) {
+      savedCount = savedIndex + 1;
+    }
+    return { entries: path.map(({ before, after }) => ({ before, after })), savedCount };
+  }
+
+  /**
+   * Registers the history handed over from the document of the renamed file, oldest first, as this document's history.
+   *
+   * VS Code moves its save point only when a save completes, so a save that writes nothing is placed right after the
+   * entries that lie before the save point. When the save point did not come along, one carry-over entry from the sync
+   * base goes first: VS Code counts the bottom of a fresh history as saved, and without that entry undoing everything
+   * would show the oldest content as saved while the file holds what was saved later.
+   *
+   * @param handover The history read from the document of the renamed file.
+   * @param syncBase The full text the source and the view last agreed on (LF), which the file still holds.
+   * @param viewText The full text the view shows (LF).
+   * @param placeSavePoint Saves this document without writing, so that VS Code takes its save point there.
+   * @returns Whether every entry was registered and the save point placed.
+   */
+  async adoptHandover(
+    handover: HistoryHandover,
+    syncBase: string,
+    viewText: string,
+    placeSavePoint: () => Promise<boolean>,
+  ): Promise<boolean> {
+    if (this.disposed || this.historyState.isProtected()) {
+      return false;
+    }
+    const { entries: carried, savedCount } = handover;
+    if (savedCount === undefined && !this.registerAdoptedEntry({
+      before: { text: syncBase, selection: null },
+      after: carried[0]?.before ?? { text: viewText, selection: null },
+    })) {
+      return false;
+    }
+
+    for (const [index, entry] of carried.entries()) {
+      if (index > 0 && index === savedCount && !(await this.placeAdoptedSavePoint(placeSavePoint))) {
+        return false;
+      }
+      if (!this.registerAdoptedEntry(entry)) {
+        return false;
+      }
+    }
+    if (carried.length > 0 && savedCount === carried.length && !(await this.placeAdoptedSavePoint(placeSavePoint))) {
+      return false;
+    }
+
+    // The view shows the carried full text, so the next save is checked against it.
+    this.confirmedText = viewText;
+    return true;
+  }
+
+  /**
    * Returns whether protection is active.
    *
    * @returns The value read alike by delegation, application, and the save check.
@@ -695,6 +799,44 @@ export class EditHistoryCoordinator {
     };
     this.entries.set(transaction.unitId, record);
     this.fireHistoryEvent(record);
+  }
+
+  /**
+   * Registers one entry carried from the document of a renamed file, under a new point and an id of its own.
+   *
+   * @param endpoints The entry's before and after endpoints.
+   * @returns Whether it was registered. Not while protected.
+   */
+  private registerAdoptedEntry(endpoints: RecordedEndpoints): boolean {
+    const point = this.historyState.registerEntry();
+    if (point === undefined) {
+      return false;
+    }
+    const record: HistoryEntryRecord = {
+      unitId: `${ADOPTED_ENTRY_UNIT_ID_PREFIX}${String(point.pointId)}`,
+      pointId: point.pointId,
+      previousPointId: point.previousPointId,
+      before: endpoints.before,
+      after: endpoints.after,
+    };
+    this.entries.set(record.unitId, record);
+    this.fireHistoryEvent(record);
+    return true;
+  }
+
+  /**
+   * Places the save point at the current point of the carried history.
+   *
+   * @param placeSavePoint Saves the document without writing.
+   * @returns Whether VS Code took the save point. The tab can be closed while the save runs.
+   */
+  private async placeAdoptedSavePoint(placeSavePoint: () => Promise<boolean>): Promise<boolean> {
+    if (!(await placeSavePoint()) || this.disposed) {
+      this.host.reportInternalError('Could not place the save point of the history carried from the renamed file');
+      return false;
+    }
+    this.historyState.markSaved();
+    return true;
   }
 
   /**

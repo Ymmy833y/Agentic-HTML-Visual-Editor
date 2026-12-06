@@ -43,6 +43,7 @@
   "restore.deleteFailed.message": "不要になったバックアップを削除できませんでした。次回の起動時にもう一度試みます ({location})。",
   "restore.retry": "再試行",
   "restore.discard": "バックアップを破棄して開く",
+  "sourceMove.notFollowed.message": "ファイルの名前の変更か移動に、ビジュアルエディターが追従できませんでした。編集内容はビューに残っています。「名前を付けて保存」でファイルに書き込んでください。",
   "restoreFailure.heading": "未保存の編集内容をバックアップから復元できませんでした。",
   "restoreFailure.backupUnreadable": "バックアップを読み込めませんでした。再試行しても開けない場合は、バックアップを破棄してファイルの現在の内容を開いてください。",
   "restoreFailure.sourceUnavailable": "このファイルのテキストエディターに未保存の編集があるか、ファイルを読み込めない状態です。テキストエディターでファイルを保存するか元に戻してから、再試行してください。",

@@ -118,3 +118,31 @@ describe('replacement-blocked flag', () => {
     expect(state.isReplacementBlocked).toBe(false);
   });
 });
+
+describe('taking over the sync state of a renamed file', () => {
+  it('copies the sync base, the write reconcile, the save retry base, and the replacement-blocked flag', () => {
+    const source = new DocumentSyncState();
+    source.initialize(MOUNTED_TEXT);
+    source.retainWriteReconcile(SAVED_TEXT, MOUNTED_TEXT);
+    source.beginSaveRetry(EXTERNAL_TEXT);
+    source.blockReplacement();
+    const state = new DocumentSyncState();
+
+    state.adopt(source);
+
+    expect([state.syncBase, state.writeReconcile, state.saveRetryBase, state.isReplacementBlocked])
+      .toEqual([MOUNTED_TEXT, source.writeReconcile, EXTERNAL_TEXT, true]);
+  });
+
+  it('changes nothing once initialized', () => {
+    const source = new DocumentSyncState();
+    source.initialize(EXTERNAL_TEXT);
+    source.blockReplacement();
+    const state = new DocumentSyncState();
+    state.initialize(MOUNTED_TEXT);
+
+    state.adopt(source);
+
+    expect([state.syncBase, state.isReplacementBlocked]).toEqual([MOUNTED_TEXT, false]);
+  });
+});

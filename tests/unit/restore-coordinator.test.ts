@@ -5,7 +5,12 @@ import { HOST_TO_VIEW_MESSAGE_TYPE, RESTORE_ACTION } from '../../common/index';
 import type { HostToViewMessage, InitializeMessage, RestoreAction } from '../../common/index';
 import { BACKUP_CONTENT_VERSION } from '../../src/backup/backup-content';
 import { RestoreCoordinator } from '../../src/backup/restore-coordinator';
-import type { KeptDirtyStateReason, RestoreBasis } from '../../src/backup/restore-coordinator';
+import type {
+  KeptDirtyStateReason,
+  RestoreBasis,
+  SourceHandover,
+  SourceHandoverOutcome,
+} from '../../src/backup/restore-coordinator';
 import type { RestoreCandidate } from '../../src/backup/restore-candidate';
 import type { SourceResolution } from '../../src/save/save-coordinator';
 
@@ -56,6 +61,8 @@ interface Harness {
   reloadCalls: number;
   /** The action the user chooses in the failure notification. */
   selection: RestoreAction | undefined;
+  /** The handover waiting for this document, taken once as the host gives it. */
+  handover: SourceHandover | undefined;
 }
 
 function selectedCandidate(fullText: string, purpose: 'hotExit' | 'protection' = 'protection'): RestoreCandidate {
@@ -103,6 +110,7 @@ function createHarness(backupId?: string): Harness {
     clearDirtyResult: true,
     reloadCalls: 0,
     selection: undefined,
+    handover: undefined,
     coordinator: new RestoreCoordinator(
       {
         loadCandidate: () => {
@@ -146,6 +154,11 @@ function createHarness(backupId?: string): Harness {
         isTextEditorOpen: () => harness.textEditorOpen,
         reloadView: () => {
           harness.reloadCalls += 1;
+        },
+        takeHandover: () => {
+          const handover = harness.handover;
+          harness.handover = undefined;
+          return handover;
         },
         notifyFailure: (location, cause) => {
           notifications.push({ location, cause });
@@ -623,5 +636,102 @@ describe('save and Revert restrictions', () => {
     await running;
 
     expect([completeWhilePrepared, harness.coordinator.isComplete()]).toEqual([false, false]);
+  });
+});
+
+describe('handover from the document of a renamed file', () => {
+  const CARRIED_TEXT = '<!DOCTYPE html>\n<html>\n<body>\n<p>carried</p>\n</body>\n</html>\n';
+
+  /** A handover whose connection resolves with what `connect` returns, recording how it settled. */
+  function attachHandover(
+    harness: Harness,
+    connect: () => Promise<boolean> = () => Promise.resolve(true),
+  ): { readonly outcomes: SourceHandoverOutcome[]; connectCalls: number } {
+    const probe = { outcomes: [] as SourceHandoverOutcome[], connectCalls: 0 };
+    harness.handover = {
+      text: CARRIED_TEXT,
+      connect: () => {
+        probe.connectCalls += 1;
+        return connect();
+      },
+      settle: (outcome) => probe.outcomes.push(outcome),
+    };
+    return probe;
+  }
+
+  it('shows the carried text with input stopped without loading a candidate, then connects and lets input resume', async () => {
+    const harness = createHarness();
+    const probe = attachHandover(harness);
+
+    const initializing = harness.coordinator.initializeView();
+    await respondToDisplay(harness, true);
+    const returned = await initializing;
+
+    expect(readInitializations(harness)[0]).toMatchObject({ text: CARRIED_TEXT, restoring: true });
+    expect([returned, harness.loadCalls, probe.connectCalls, probe.outcomes, harness.coordinator.progress])
+      .toEqual([undefined, 0, 1, ['connected'], 'restored']);
+    expect(readPostedTypes(harness)).toEqual([
+      HOST_TO_VIEW_MESSAGE_TYPE.initialize,
+      HOST_TO_VIEW_MESSAGE_TYPE.restoreCompleted,
+    ]);
+  });
+
+  it('does not connect and settles as not shown when the view does not confirm the display', async () => {
+    const harness = createHarness();
+    const probe = attachHandover(harness);
+
+    const initializing = harness.coordinator.initializeView();
+    await respondToDisplay(harness, false);
+    await initializing;
+
+    expect([probe.connectCalls, probe.outcomes, readPostedTypes(harness)])
+      .toEqual([0, ['notShown'], [HOST_TO_VIEW_MESSAGE_TYPE.initialize]]);
+  });
+
+  it('keeps input stopped and settles as not connected when the connection fails', async () => {
+    const harness = createHarness();
+    const probe = attachHandover(harness, () => Promise.resolve(false));
+
+    const initializing = harness.coordinator.initializeView();
+    await respondToDisplay(harness, true);
+    await initializing;
+
+    expect([probe.outcomes, readPostedTypes(harness), harness.coordinator.isComplete()])
+      .toEqual([['notConnected'], [HOST_TO_VIEW_MESSAGE_TYPE.initialize], false]);
+  });
+
+  it('still settles, as not connected, and records the error when attaching throws', async () => {
+    const harness = createHarness();
+    const probe = attachHandover(harness, () => Promise.reject(new Error('attach failed')));
+
+    const initializing = harness.coordinator.initializeView();
+    await respondToDisplay(harness, true);
+    await initializing;
+
+    expect([probe.outcomes, readPostedTypes(harness), harness.coordinator.isComplete()])
+      .toEqual([['notConnected'], [HOST_TO_VIEW_MESSAGE_TYPE.initialize], false]);
+    expect(harness.logLines.some((line) => line.includes('attach failed'))).toBe(true);
+  });
+
+  it('keeps the save gate closed until the display and the connection settle', async () => {
+    const harness = createHarness();
+    let finishConnection = (_connected: boolean): void => undefined;
+    attachHandover(harness, () => new Promise<boolean>((resolve) => {
+      finishConnection = resolve;
+    }));
+
+    const initializing = harness.coordinator.initializeView();
+    await respondToDisplay(harness, true);
+    let gate: boolean | undefined;
+    void harness.coordinator.waitForSaveGate().then((allowed) => {
+      gate = allowed;
+    });
+    await flush();
+    const gateWhileConnecting = gate;
+    finishConnection(true);
+    await initializing;
+    await flush();
+
+    expect([gateWhileConnecting, gate]).toEqual([undefined, true]);
   });
 });

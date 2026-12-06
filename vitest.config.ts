@@ -31,6 +31,7 @@ export default defineConfig({
         'src/editor/view-message-handler.ts',
         'src/editor/html-custom-document.ts',
         'src/editor/editor-resource.ts',
+        'src/editor/source-move.ts',
         'src/editor/editor-switch.ts',
         'src/link/link-path.ts',
         'src/link/relative-link-opener.ts',
