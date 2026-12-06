@@ -123,3 +123,19 @@ describe('save boundary and history point', () => {
     expect(state.currentPoint()).toBe(first.pointId);
   });
 });
+
+describe('save point read for a renamed file', () => {
+  it('returns the saved point, and nothing once a new edit discards the branch that holds it', () => {
+    const state = new DocumentHistoryState();
+    const first = register(state);
+    const second = register(state);
+    state.markSaved();
+    const savedPoint = state.savePoint();
+    state.markTransitionApplied(HISTORY_DIRECTION.undo, second);
+    state.markTransitionApplied(HISTORY_DIRECTION.undo, first);
+
+    register(state);
+
+    expect([savedPoint, state.savePoint()]).toEqual([second.pointId, undefined]);
+  });
+});

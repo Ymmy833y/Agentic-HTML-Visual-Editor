@@ -485,3 +485,141 @@ describe('conflict choice entry', () => {
     expect([registered, harness.events]).toEqual([false, []]);
   });
 });
+
+describe('history handed over for a renamed file', () => {
+  beforeEach(() => {
+    availability.enabled = true;
+  });
+
+  it('reads the entries VS Code can undo, oldest first, and how many lie before the save point', () => {
+    const harness = createHarness();
+    harness.coordinator.receiveEditUnitSignal(settled('u1', TEXT_A, TEXT_AB));
+    harness.coordinator.notifySaveSucceeded(TEXT_AB);
+    harness.coordinator.receiveEditUnitSignal(settled('u2', TEXT_AB, TEXT_ABC));
+
+    expect(harness.coordinator.readHandover()).toEqual({
+      entries: [
+        { before: snapshot(TEXT_A), after: snapshot(TEXT_AB) },
+        { before: snapshot(TEXT_AB), after: snapshot(TEXT_ABC) },
+      ],
+      savedCount: 1,
+    });
+  });
+
+  it('reads no save point position and leaves out the redo side when the save point lies on the redo side', async () => {
+    const harness = createHarness();
+    harness.coordinator.receiveEditUnitSignal(settled('u1', TEXT_A, TEXT_AB));
+    harness.coordinator.receiveEditUnitSignal(settled('u2', TEXT_AB, TEXT_ABC));
+    harness.coordinator.notifySaveSucceeded(TEXT_ABC);
+    await harness.coordinator.runHistoryTransitionForTest(HISTORY_DIRECTION.undo);
+
+    expect(harness.coordinator.readHandover()).toEqual({
+      entries: [{ before: snapshot(TEXT_A), after: snapshot(TEXT_AB) }],
+      savedCount: undefined,
+    });
+  });
+
+  it('registers the entries oldest first and places the save point once, right after the entries before it', async () => {
+    const harness = createHarness();
+    const placements: number[] = [];
+
+    const adopted = await harness.coordinator.adoptHandover(
+      {
+        entries: [
+          { before: snapshot(TEXT_A), after: snapshot(TEXT_AB) },
+          { before: snapshot(TEXT_AB), after: snapshot(TEXT_ABC) },
+        ],
+        savedCount: 1,
+      },
+      TEXT_AB,
+      TEXT_ABC,
+      () => {
+        placements.push(harness.events.length);
+        return Promise.resolve(true);
+      },
+    );
+
+    expect([adopted, placements, harness.events.map((entry) => [entry.before.text, entry.after.text])])
+      .toEqual([true, [1], [[TEXT_A, TEXT_AB], [TEXT_AB, TEXT_ABC]]]);
+  });
+
+  it('places the save point once, after the last entry, when every carried entry lies before it', async () => {
+    const harness = createHarness();
+    const placements: number[] = [];
+
+    const adopted = await harness.coordinator.adoptHandover(
+      {
+        entries: [
+          { before: snapshot(TEXT_A), after: snapshot(TEXT_AB) },
+          { before: snapshot(TEXT_AB), after: snapshot(TEXT_ABC) },
+        ],
+        savedCount: 2,
+      },
+      TEXT_ABC,
+      TEXT_ABC,
+      () => {
+        placements.push(harness.events.length);
+        return Promise.resolve(true);
+      },
+    );
+
+    expect([adopted, placements]).toEqual([true, [2]]);
+  });
+
+  it('registers a carry-over entry from the sync base first and places no save point when the save point did not come along', async () => {
+    const harness = createHarness();
+    const placements: number[] = [];
+
+    await harness.coordinator.adoptHandover(
+      { entries: [{ before: snapshot(TEXT_AB), after: snapshot(TEXT_ABC) }], savedCount: undefined },
+      TEXT_A,
+      TEXT_ABC,
+      () => {
+        placements.push(harness.events.length);
+        return Promise.resolve(true);
+      },
+    );
+
+    expect([placements, harness.events.map((entry) => [entry.before.text, entry.after.text])])
+      .toEqual([[], [[TEXT_A, TEXT_AB], [TEXT_AB, TEXT_ABC]]]);
+  });
+
+  it('reports the return to the save point when undo reaches it in the carried history', async () => {
+    const harness = createHarness();
+    await harness.coordinator.adoptHandover(
+      {
+        entries: [
+          { before: snapshot(TEXT_A), after: snapshot(TEXT_AB) },
+          { before: snapshot(TEXT_AB), after: snapshot(TEXT_ABC) },
+        ],
+        savedCount: 1,
+      },
+      TEXT_AB,
+      TEXT_ABC,
+      () => Promise.resolve(true),
+    );
+
+    await harness.coordinator.runHistoryTransitionForTest(HISTORY_DIRECTION.undo);
+
+    expect(harness.savePointReturns).toHaveLength(1);
+  });
+
+  it('fails without registering the remaining entries when the save point cannot be placed', async () => {
+    const harness = createHarness();
+
+    const adopted = await harness.coordinator.adoptHandover(
+      {
+        entries: [
+          { before: snapshot(TEXT_A), after: snapshot(TEXT_AB) },
+          { before: snapshot(TEXT_AB), after: snapshot(TEXT_ABC) },
+        ],
+        savedCount: 1,
+      },
+      TEXT_AB,
+      TEXT_ABC,
+      () => Promise.resolve(false),
+    );
+
+    expect([adopted, harness.events.length]).toEqual([false, 1]);
+  });
+});

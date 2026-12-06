@@ -24,6 +24,7 @@ import { DocumentSyncState } from '../../src/save/document-sync-state';
 import { SaveCoordinator } from '../../src/save/save-coordinator';
 import type {
   DocumentState,
+  MovedViewState,
   SaveHost,
   SaveOutcome,
   SourceChangeTrigger,
@@ -2880,5 +2881,80 @@ describe('writing a skeleton to a blank document', () => {
     const outcome = await harness.coordinator.writeSkeleton(SKELETON);
 
     expect([outcome.kind, harness.written]).toEqual(['notWritten', []]);
+  });
+});
+
+describe('a source file that VS Code renames or moves', () => {
+  it('records a source that cannot be read while the file is moving, without telling the user', async () => {
+    const harness = createHarness();
+    harness.syncState.initialize(DISK_TEXT);
+    harness.coordinator.beginSourceMove();
+    harness.setBufferReadable(false);
+
+    await harness.reconcile('textBufferChange');
+
+    expect([harness.notifications, harness.logLines.some((line) => line.endsWith('as the file is being moved'))])
+      .toEqual([[], true]);
+  });
+
+  it('does not write to the original URI in a save whose source was read before the move began', async () => {
+    const harness = createHarness();
+    harness.syncState.initialize(DISK_TEXT);
+    harness.setBufferReadObserver(() => harness.coordinator.beginSourceMove());
+
+    const outcome = await harness.coordinator.save(notCancelled);
+
+    expect([outcome, harness.written]).toEqual(['failed', []]);
+  });
+
+  it('writes to the original URI in a save whose source was read after the move began', async () => {
+    const harness = createHarness();
+    harness.syncState.initialize(DISK_TEXT);
+    harness.coordinator.beginSourceMove();
+
+    const outcome = await harness.coordinator.save(notCancelled);
+
+    expect([outcome, harness.written]).toEqual(['completed', [{ uri: DOCUMENT_URI, text: VIEW_TEXT }]]);
+  });
+
+  it('hands over the output that passed the history check, then closes the queue and keeps the view stopped', async () => {
+    const harness = createHarness();
+    harness.syncState.initialize(DISK_TEXT);
+    const handed: MovedViewState[] = [];
+
+    const outcome = await harness.coordinator.moveSource((state) => {
+      handed.push(state);
+      return Promise.resolve(true);
+    });
+    const laterSave = await harness.coordinator.save(notCancelled);
+
+    expect([outcome, handed, harness.history.confirmations])
+      .toEqual(['handedOver', [{ text: VIEW_TEXT, lineEnding: 'lf' }], [VIEW_TEXT]]);
+    expect([laterSave, messagesOfType(harness.sent, HOST_TO_VIEW_MESSAGE_TYPE.saveReleased)]).toEqual(['failed', []]);
+  });
+
+  it('releases the view and ends the move when the handover is refused, so a source that cannot be read is told again', async () => {
+    const harness = createHarness();
+    harness.syncState.initialize(DISK_TEXT);
+    harness.coordinator.beginSourceMove();
+
+    const outcome = await harness.coordinator.moveSource(() => Promise.resolve(false));
+    harness.setBufferReadable(false);
+    await harness.reconcile('textBufferChange');
+
+    expect([
+      outcome,
+      messagesOfType(harness.sent, HOST_TO_VIEW_MESSAGE_TYPE.saveReleased).length,
+      harness.notifications,
+    ]).toEqual(['notHandedOver', 1, ['syncFailed.message']]);
+  });
+
+  it('tells that nothing is mounted when the view cannot produce output', async () => {
+    const harness = createHarness();
+    harness.setViewBehavior('unavailable');
+
+    const outcome = await harness.coordinator.moveSource(() => Promise.resolve(true));
+
+    expect(outcome).toBe('nothingMounted');
   });
 });
