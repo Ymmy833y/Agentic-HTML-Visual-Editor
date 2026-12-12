@@ -57,7 +57,7 @@ function createDependencies(
     clearSaveEntryInspection: () => undefined,
     backupAccess: () => undefined,
     exportPdfForTest: () => Promise.resolve(false),
-    addFileToChatForTest: () => Promise.resolve([]),
+    addFileToChatForTest: () => Promise.resolve({ asked: [], attached: [] }),
     ...overrides,
   };
 }
@@ -93,19 +93,19 @@ describe('test support API', () => {
     expect([exported, exports]).toEqual([false, 0]);
   });
 
-  it('returns no attached file without running "Add File to Chat" when disabled', async () => {
+  it('returns no prompted and no attached file without running "Add File to Chat" when disabled', async () => {
     let runs = 0;
     const api = createTestSupportApi(createDependencies({
       enabled: false,
       addFileToChatForTest: () => {
         runs += 1;
-        return Promise.resolve(['file:///document.html']);
+        return Promise.resolve({ asked: ['file:///document.html'], attached: ['file:///document.html'] });
       },
     }));
 
-    const attached = await api.addFileToChatForTest(undefined);
+    const result = await api.addFileToChatForTest(undefined, 'addFileToChat.saveAndAdd');
 
-    expect([attached, runs]).toEqual([[], 0]);
+    expect([result, runs]).toEqual([{ asked: [], attached: [] }, 0]);
   });
 
   it('returns the session inspection as-is when enabled', () => {

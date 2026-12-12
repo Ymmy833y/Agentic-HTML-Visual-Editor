@@ -229,7 +229,7 @@ When an agent only answers your comments, the skill has it read the threads that
 ### 📋 Clipboard
 
 - Copy and cut write clean HTML without comment metadata; only the annotated text remains.
-- Pasting from Office, Google Docs, or a browser drops their markers and computed styles, and keeps only the styles that carry meaning: text and background colors, alignment, and table and image sizes. `Ctrl+Shift+V` pastes plain text.
+- Pasting from Office, Google Docs, or a browser drops the HTML comments, Word list bullets and numbers, Office `lang` attributes, and wrapper elements that those apps add. It also drops every `class` (except the ones that mark a Mermaid diagram) and every style except the ones that carry meaning: text and background colors, alignment, and table and image sizes. Forbidden tags such as `script` and `iframe`, event-handler attributes, and unsafe URLs are removed too. Other attributes, such as `dir`, `role`, and `aria-level`, stay. `Ctrl+Shift+V` pastes plain text.
 - **Copy as HTML** copies the selection, or the whole body when nothing is selected.
 - Hover a code block to show its copy button, which copies the code as plain text.
 

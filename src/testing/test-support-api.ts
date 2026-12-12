@@ -4,6 +4,7 @@ import type {
   RestoreProgress,
   ViewToHostMessage,
 } from '../../common/index';
+import type { SavePromptAction } from '../chat/add-file-to-chat';
 import type { DiagnosticInspection } from '../diagnostics/error-reporter';
 import type { SessionInspection } from '../session/session-registry';
 import type { SaveEntryInspection } from './save-entry-inspection';
@@ -53,6 +54,14 @@ export interface BackupTestAccess {
   closeWithoutSavingForTest(documentUri: string): Promise<boolean>;
 }
 
+/** What "Add File to Chat" did when a test drove it. */
+export interface AddFileToChatTestResult {
+  /** The source URIs the save prompt before adding to chat was shown for, as strings, in the order asked. */
+  readonly asked: readonly string[];
+  /** The source URIs handed to the attach port, as strings, in the order passed. */
+  readonly attached: readonly string[];
+}
+
 /** The inspection, clearing, and drive hooks exposed to the integration tests. */
 export interface TestSupportApi {
   readWebviewInspection(documentUri: string): WebviewInspection | undefined;
@@ -77,7 +86,7 @@ export interface TestSupportApi {
   showConflictsForTest(documentUri: string): boolean;
   closeWithoutSavingForTest(documentUri: string): Promise<boolean>;
   exportPdfForTest(documentUri: string, destinationUri: string): Promise<boolean>;
-  addFileToChatForTest(argument: unknown): Promise<readonly string[]>;
+  addFileToChatForTest(argument: unknown, answer?: SavePromptAction): Promise<AddFileToChatTestResult>;
 }
 
 /** The minimal shape of a session that the test drive hooks may touch. */
@@ -120,13 +129,19 @@ export interface TestSupportDependencies {
    */
   readonly exportPdfForTest: (documentUri: string, destinationUri: string) => Promise<boolean>;
   /**
-   * Runs "Add File to Chat" with the given command argument through the command's own path, recording the source URIs
-   * handed to the chat instead of handing them over.
+   * Runs "Add File to Chat" with the given command argument through the command's own path, answering the save prompt
+   * before adding to chat with the given action instead of showing it, and recording the source URIs handed to the
+   * chat instead of handing them over.
    *
-   * Handing a file to the chat opens the chat view and moves focus there, and what the chat then holds cannot be read
-   * through the extension API.
+   * The prompt is a modal dialog that a test cannot answer. Handing a file to the chat opens the chat view and moves
+   * focus there, and what the chat then holds cannot be read through the extension API.
+   *
+   * @param answer The action chosen in the save prompt before adding to chat, or `undefined` to cancel it.
    */
-  readonly addFileToChatForTest: (argument: unknown) => Promise<readonly string[]>;
+  readonly addFileToChatForTest: (
+    argument: unknown,
+    answer: SavePromptAction | undefined,
+  ) => Promise<AddFileToChatTestResult>;
 }
 
 /** The copy returned when inspection is disabled: no registrations and no active target. */
@@ -264,11 +279,11 @@ export function createTestSupportApi(dependencies: TestSupportDependencies): Tes
       }
       return dependencies.exportPdfForTest(dependencies.normalizeDocumentUri(documentUri), destinationUri);
     },
-    addFileToChatForTest: async (argument) => {
+    addFileToChatForTest: async (argument, answer) => {
       if (!enabled) {
-        return [];
+        return { asked: [], attached: [] };
       }
-      return dependencies.addFileToChatForTest(argument);
+      return dependencies.addFileToChatForTest(argument, answer);
     },
   };
 }
