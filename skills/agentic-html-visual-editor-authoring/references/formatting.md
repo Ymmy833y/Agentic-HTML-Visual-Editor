@@ -126,4 +126,4 @@ Even so, keep `style` to the declarations in the table, and do not use `class` f
 
 ## PDF output
 
-PDF export captures the current document, including unsaved edits, as A4 page images in a light theme. Accept or reject all change marks before exporting; comment bodies and replies are omitted.
+PDF export writes the current document, including unsaved edits, to A4 pages in a light theme. Body text is set in bundled fonts, so it can be selected, copied, and searched. Backgrounds, borders, images, diagrams, list markers, and characters that the fonts cannot draw become page images. Accept or reject all change marks before exporting; comment bodies and replies are omitted.

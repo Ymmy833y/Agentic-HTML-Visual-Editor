@@ -5,11 +5,14 @@ import type * as vscode from 'vscode';
 import { createLocalizer } from '../../common/index';
 import englishMessages from '../../messages/messages.en.json';
 import { addFileToChat, supportsChatFileAttach } from '../../src/chat/add-file-to-chat';
-import type { AddFileToChatPorts } from '../../src/chat/add-file-to-chat';
+import type { AddFileToChatPorts, SavePromptAction } from '../../src/chat/add-file-to-chat';
 import { ErrorReporter } from '../../src/diagnostics/error-reporter';
 import { createEditorResource } from '../../src/editor/editor-resource';
 
 const FAILED_MESSAGE = englishMessages['addFileToChat.failed.message'];
+
+const SAVE_AND_ADD: SavePromptAction = 'addFileToChat.saveAndAdd';
+const ADD_WITHOUT_SAVING: SavePromptAction = 'addFileToChat.addWithoutSaving';
 
 interface UriComponents {
   readonly scheme: string;
@@ -31,20 +34,34 @@ function uri(changes: Partial<UriComponents> = {}): vscode.Uri {
   } as unknown as vscode.Uri;
 }
 
+interface HarnessOptions {
+  /** Whether the WYSIWYG tab shows the dirty mark. When omitted, it does not. */
+  readonly dirty?: boolean;
+  /** The answer the save prompt before adding to chat returns. When omitted, the user cancels. */
+  readonly ask?: () => Promise<SavePromptAction | undefined>;
+  /** The result the save port returns. When omitted, the save clears the dirty mark. */
+  readonly save?: () => Promise<boolean>;
+  /** The result the attach port returns. When omitted, attaching succeeds. */
+  readonly attach?: () => Promise<void>;
+}
+
 interface AttachHarness {
   readonly ports: AddFileToChatPorts;
   readonly reporter: ErrorReporter;
   /** URIs passed to the attach port, as strings, in the order passed. */
   readonly attached: string[];
+  /** The prompt, save and attach ports called, each with the URI it was given, in call order. */
+  readonly calls: string[];
 }
 
 /**
- * Creates ports that record what is passed to the attach port.
+ * Creates ports that record what is passed to the prompt, save and attach ports.
  *
- * @param attach The result the attach port returns. When omitted, attaching succeeds.
+ * @param options The dirty mark and the results the ports return.
  */
-function createHarness(attach: () => Promise<void> = () => Promise.resolve()): AttachHarness {
+function createHarness(options: HarnessOptions = {}): AttachHarness {
   const attached: string[] = [];
+  const calls: string[] = [];
   const reporter = new ErrorReporter(
     { appendLine: (): void => undefined, show: (): void => undefined },
     {
@@ -58,12 +75,23 @@ function createHarness(attach: () => Promise<void> = () => Promise.resolve()): A
     ports: {
       attachFile: (sourceUri) => {
         attached.push(sourceUri.toString());
-        return attach();
+        calls.push(`attachFile ${sourceUri.toString()}`);
+        return (options.attach ?? ((): Promise<void> => Promise.resolve()))();
+      },
+      isDirty: () => options.dirty ?? false,
+      askToSave: (sourceUri) => {
+        calls.push(`askToSave ${sourceUri.toString()}`);
+        return (options.ask ?? ((): Promise<undefined> => Promise.resolve(undefined)))();
+      },
+      saveView: (sourceUri) => {
+        calls.push(`saveView ${sourceUri.toString()}`);
+        return (options.save ?? ((): Promise<boolean> => Promise.resolve(true)))();
       },
       errorReporter: reporter,
     },
     reporter,
     attached,
+    calls,
   };
 }
 
@@ -128,7 +156,7 @@ describe('adding the document file to chat', () => {
   });
 
   it('notifies the user and logs the cause when the chat does not take the file', async () => {
-    const harness = createHarness(() => Promise.reject(new Error('command not found')));
+    const harness = createHarness({ attach: () => Promise.reject(new Error('command not found')) });
 
     await addFileToChat(uri(), harness.ports);
 
@@ -136,5 +164,89 @@ describe('adding the document file to chat', () => {
       notifications: [FAILED_MESSAGE],
       logLines: [expect.stringContaining('command not found')],
     });
+  });
+});
+
+describe('settling unsaved edits before adding the file to chat', () => {
+  it('attaches the source URI without asking when the WYSIWYG tab has no dirty mark', async () => {
+    const harness = createHarness({ dirty: false, ask: () => Promise.resolve(SAVE_AND_ADD) });
+    const source = uri();
+
+    await addFileToChat(source, harness.ports);
+
+    expect(harness.calls).toEqual([`attachFile ${source.toString()}`]);
+  });
+
+  it('neither saves nor attaches, and reports nothing, when the user cancels the save prompt before adding to chat', async () => {
+    const harness = createHarness({ dirty: true, ask: () => Promise.resolve(undefined) });
+    const source = uri();
+
+    await addFileToChat(source, harness.ports);
+
+    expect({ calls: harness.calls, inspection: harness.reporter.readInspection() }).toEqual({
+      calls: [`askToSave ${source.toString()}`],
+      inspection: { notifications: [], logLines: [] },
+    });
+  });
+
+  it('attaches without saving when the user chooses to add without saving', async () => {
+    const harness = createHarness({ dirty: true, ask: () => Promise.resolve(ADD_WITHOUT_SAVING) });
+    const source = uri();
+
+    await addFileToChat(source, harness.ports);
+
+    expect(harness.calls).toEqual([`askToSave ${source.toString()}`, `attachFile ${source.toString()}`]);
+  });
+
+  it('saves the view and then attaches when the user chooses to save and add', async () => {
+    const harness = createHarness({
+      dirty: true,
+      ask: () => Promise.resolve(SAVE_AND_ADD),
+      save: () => Promise.resolve(true),
+    });
+    const source = uri();
+
+    await addFileToChat(source, harness.ports);
+
+    expect(harness.calls).toEqual([
+      `askToSave ${source.toString()}`,
+      `saveView ${source.toString()}`,
+      `attachFile ${source.toString()}`,
+    ]);
+  });
+
+  it('attaches nothing and only logs one line when the view was not saved', async () => {
+    const harness = createHarness({
+      dirty: true,
+      ask: () => Promise.resolve(SAVE_AND_ADD),
+      save: () => Promise.resolve(false),
+    });
+
+    await addFileToChat(uri(), harness.ports);
+
+    expect({ attached: harness.attached, inspection: harness.reporter.readInspection() }).toEqual({
+      attached: [],
+      inspection: { notifications: [], logLines: [expect.stringContaining('was not saved')] },
+    });
+  });
+
+  it('attaches nothing and only logs the cause when the save prompt before adding to chat or the save fails', async () => {
+    const promptFails = createHarness({ dirty: true, ask: () => Promise.reject(new Error('dialog failed')) });
+    const saveFails = createHarness({
+      dirty: true,
+      ask: () => Promise.resolve(SAVE_AND_ADD),
+      save: () => Promise.reject(new Error('save command failed')),
+    });
+
+    await addFileToChat(uri(), promptFails.ports);
+    await addFileToChat(uri(), saveFails.ports);
+
+    expect([promptFails, saveFails].map((harness) => ({
+      attached: harness.attached,
+      inspection: harness.reporter.readInspection(),
+    }))).toEqual([
+      { attached: [], inspection: { notifications: [], logLines: [expect.stringContaining('dialog failed')] } },
+      { attached: [], inspection: { notifications: [], logLines: [expect.stringContaining('save command failed')] } },
+    ]);
   });
 });
