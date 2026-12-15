@@ -130,4 +130,18 @@ test.describe('IME composition', () => {
     expect(duringComposition).toBe(1);
     await expect(page.locator(`${EDITOR_ROOT} p`)).toHaveCount(2);
   });
+
+  // After a default deletion, the browser remembers the format of the removed text and would wrap the committed text in it.
+  test('commits plain text after Backspace removes the only bold character of a paragraph', async ({ page }) => {
+    await openEditor(page, '\n<p><strong>x</strong></p>\n');
+    await focusEditor(page);
+    await placeCaret(page, { selector: `${EDITOR_ROOT} strong`, childIndex: 0, offset: 1 });
+    await page.keyboard.press('Backspace');
+    const ime = await openImeSession(page);
+
+    await ime.send('Input.imeSetComposition', { text: '\u3042', selectionStart: 1, selectionEnd: 1 });
+    await ime.send('Input.insertText', { text: '\u4e9c' });
+
+    expect(await readBodyHtml(page)).toBe('\n<p>\u4e9c</p>\n');
+  });
 });

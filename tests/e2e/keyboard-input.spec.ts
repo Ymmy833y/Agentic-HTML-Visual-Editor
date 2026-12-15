@@ -386,14 +386,51 @@ test.describe('registering the entry points', () => {
     expect((await readRecord(page)).kinds).toEqual(['insertText', 'insertText']);
   });
 
-  test('Shift+Enter after "---" does not convert and inserts a line break', async ({ page }) => {
+  test('typing "```" and pressing Shift+Enter makes an empty code block, and characters typed next go inside the code', async ({ page }) => {
+    await openEditor(page, EMPTY_PARAGRAPH);
+    await placeCaretInParagraph(page, 0);
+
+    await page.keyboard.type('```');
+    await page.keyboard.press('Shift+Enter');
+    const converted = await readBodyHtml(page);
+    await page.keyboard.type('ab');
+
+    expect([converted, await readBodyHtml(page)])
+      .toEqual(['\n<pre><code></code></pre>\n', '\n<pre><code>ab</code></pre>\n']);
+  });
+
+  test('typing "---" and pressing Shift+Enter inserts one hr and keeps the caret in the empty paragraph right after it', async ({ page }) => {
     await openEditor(page, EMPTY_PARAGRAPH);
     await placeCaretInParagraph(page, 0);
 
     await page.keyboard.type('---');
     await page.keyboard.press('Shift+Enter');
 
-    expect(await readBodyHtml(page)).toBe('\n<p>---<br><br></p>\n');
+    expect([await readBodyHtml(page), await isCaretInside(page, `${EDITOR_ROOT} p`)])
+      .toEqual(['\n\n<hr>\n<p><br></p>\n', true]);
+  });
+
+  test('typing "```" on the second line of a bare blockquote and pressing Shift+Enter makes that line an empty code block inside the blockquote', async ({ page }) => {
+    await openEditor(page, '\n<blockquote>ab</blockquote>\n');
+    await focusEditor(page);
+    await placeCaret(page, { selector: `${EDITOR_ROOT} blockquote`, childIndex: 0, offset: 2 });
+    // The first Enter makes the second line of the blockquote.
+    await page.keyboard.press('Enter');
+
+    await page.keyboard.type('```');
+    await page.keyboard.press('Shift+Enter');
+
+    expect(await readBodyHtml(page)).toBe('\n<blockquote><p>ab</p>\n<pre><code></code></pre></blockquote>\n');
+  });
+
+  test('typing "```js" and pressing Shift+Enter does not convert and inserts a line break', async ({ page }) => {
+    await openEditor(page, EMPTY_PARAGRAPH);
+    await placeCaretInParagraph(page, 0);
+
+    await page.keyboard.type('```js');
+    await page.keyboard.press('Shift+Enter');
+
+    expect(await readBodyHtml(page)).toBe('\n<p>```js<br><br></p>\n');
   });
 });
 
@@ -447,6 +484,19 @@ test.describe('applying markdown-style autoformat', () => {
 
     expect([converted, await readBodyHtml(page)])
       .toEqual(['\n<pre><code></code></pre>\n', '\n<pre><code>ab</code></pre>\n']);
+  });
+
+  // The browser would wrap the typed marker in the format of the removed bold text, and a wrapped marker does not match.
+  test('typing "```" and pressing Enter makes an empty code block after Backspace empties a paragraph of bold text', async ({ page }) => {
+    await openEditor(page, '\n<p><strong>x</strong></p>\n');
+    await focusEditor(page);
+    await placeCaret(page, { selector: `${EDITOR_ROOT} strong`, childIndex: 0, offset: 1 });
+
+    await page.keyboard.press('Backspace');
+    await page.keyboard.type('```');
+    await page.keyboard.press('Enter');
+
+    expect(await readBodyHtml(page)).toBe('\n<pre><code></code></pre>\n');
   });
 
   test('typing "```" on the second line of a bare blockquote and pressing Enter makes that line an empty code block inside the blockquote, and characters typed next go inside the code', async ({ page }) => {

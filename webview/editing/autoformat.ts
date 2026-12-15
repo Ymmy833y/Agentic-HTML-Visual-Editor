@@ -11,10 +11,10 @@ import type { DiagnosticReporter, InputRuleResult } from './input-dispatcher';
 import { isBareBlockquote, keepEmptyLastLine, selectCaretLine } from './quote-code-block';
 
 /**
- * An autoformat commit: either a text input of a single half-width space, or a paragraph insertion (Enter).
+ * An autoformat commit: either a text input of a single half-width space, or Enter.
  *
- * A line break insertion (Shift+Enter) is not included. It splits lines inside a block and carries no intent to
- * rebuild the block.
+ * Enter covers both a paragraph insertion (Enter) and a line break insertion (Shift+Enter), so a marker converts the
+ * same way whichever of the two keys follows it.
  */
 export type AutoformatCommit = 'space' | 'enter';
 

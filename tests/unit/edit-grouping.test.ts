@@ -26,6 +26,7 @@ describe('edit kind classification', () => {
     'deleteHardLineBackward',
     'deleteHardLineForward',
     'insertParagraph',
+    'insertLineBreak',
     'insertFromPaste',
     'applyBlockFormat',
   ])('classifies %s as a standalone edit', (editKind) => {

@@ -4,12 +4,12 @@ import type { BlockInsertPosition } from './block';
 import type { BlockCommandPorts } from './block-command';
 import { prepareSplit } from './block-split';
 import { registerBoundaryRules } from './boundary-input-rule';
-import { readSelectionRange } from './caret';
+import { dropCarriedFormat, readSelectionRange } from './caret';
 import { ChangeTracker } from './change-tracker';
 import type { EditDetectedListener, EditKind, OutputReceiver } from './change-tracker';
 import { registerCommentGuardRules } from './comment-guard-rule';
 import { CompositionGuard } from './composition-guard';
-import { DELETE_INPUT_TYPES, createDeleteRule } from './delete-rule';
+import { DELETE_INPUT_TYPES, createDeleteRule, readDeleteKind } from './delete-rule';
 import { registerDiagramGuard } from './diagram-guard';
 import type {
   CompositionEndHook,
@@ -384,6 +384,10 @@ export function attachEditingCore(
   const onInput = (event: InputEvent): void => {
     if (composition.isComposing) {
       return;
+    }
+    // A deletion that reaches here was performed by the browser, which carries the removed format over to the next input.
+    if (readDeleteKind(event.inputType) !== undefined) {
+      dropCarriedFormat(root);
     }
     tracker.notify(event.inputType);
     transactions.completeEdit();

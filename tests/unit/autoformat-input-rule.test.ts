@@ -77,8 +77,8 @@ function createHarness(html: string): Harness {
 }
 
 describe('Registering the markdown-style autoformat rules', () => {
-  it('registers one rule each for text input and paragraph insertion, and none for other input types', () => {
-    expect(createHarness('<p>ab</p>').inputTypes).toEqual(['insertText', 'insertParagraph']);
+  it('registers one rule each for text input, paragraph insertion and line break insertion, and none for other input types', () => {
+    expect(createHarness('<p>ab</p>').inputTypes).toEqual(['insertText', 'insertParagraph', 'insertLineBreak']);
   });
 
   it('for text input whose data is not a single half-width space (# or a full-width space), it returns pass without matching', () => {
@@ -103,5 +103,15 @@ describe('Registering the markdown-style autoformat rules', () => {
     ];
 
     expect([results, harness.root.innerHTML]).toEqual([['pass', 'pass'], '<p>ab</p>']);
+  });
+
+  it('for a line break insertion that does not match, it matches with the Enter commit, returns pass and does not change the tree', () => {
+    const harness = createHarness('<p>ab</p>');
+    const findMatch = vi.spyOn(harness.table, 'findMatch');
+
+    const result = harness.runRule('insertLineBreak', null);
+
+    expect([result, findMatch.mock.calls.map(([commit]) => commit), harness.root.innerHTML])
+      .toEqual(['pass', ['enter'], '<p>ab</p>']);
   });
 });
