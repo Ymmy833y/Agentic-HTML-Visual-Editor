@@ -2380,6 +2380,18 @@ test.describe('block operations from a bare run in a cell', () => {
       .toEqual(['\n<pre><code></code></pre>', '\n<pre><code>x</code></pre>']);
   });
 
+  test('makes an empty code block inside the cell when Shift+Enter is pressed at the end of a cell holding only ```, and characters typed next go inside the code', async ({ page }) => {
+    await openLayoutEditor(page, oneRowBody('```', 'cd'));
+    await placeCaretInText(page, '#a', 3);
+
+    await page.keyboard.press('Shift+Enter');
+    const converted = await page.locator('#a').innerHTML();
+    await page.keyboard.type('x');
+
+    expect([converted, await page.locator('#a').innerHTML()])
+      .toEqual(['\n<pre><code></code></pre>', '\n<pre><code>x</code></pre>']);
+  });
+
   test('inserts one hr inside the cell and keeps the caret in the empty paragraph after it when Enter is pressed at the end of a cell holding only ---', async ({ page }) => {
     await openLayoutEditor(page, oneRowBody('---', 'cd'));
     await placeCaretInText(page, '#a', 3);

@@ -128,6 +128,24 @@ export function placeCaretAtStart(block: Element): void {
 }
 
 /**
+ * Places the caret again at the same position to drop the carried format.
+ *
+ * After a default deletion, the browser remembers the format of the removed text without showing it in the tree, and
+ * wraps the next typed or composed text in `b`, `font`, or `span style` elements of its own. Setting the selection makes
+ * the browser forget that format, even when the position does not change. Does nothing unless the selection is a caret
+ * inside the editor root.
+ *
+ * @param root The editor root.
+ */
+export function dropCarriedFormat(root: Element): void {
+  const range = readSelectionRange(root);
+  if (range === undefined || !range.collapsed) {
+    return;
+  }
+  placeCaret(range.startContainer, range.startOffset);
+}
+
+/**
  * Determines whether the caret is at the start of a block.
  *
  * @param range A collapsed range.
