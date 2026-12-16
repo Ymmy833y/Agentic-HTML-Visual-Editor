@@ -5,6 +5,34 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.1] - 2026-12-16
+
+This release updates the Agent Skill. Run `npx skills add Ymmy833y/Agentic-HTML-Visual-Editor` again to install the new version.
+
+### Changed
+
+- Ask whether to save the view's unsaved edits before **Add File to Chat** attaches the file, with **Save and Add** and **Add Without Saving**. The chat reads the file on disk, so these edits used to be left out without notice
+
+### Fixed
+
+- Agent Skill: describe PDF export as it works since 1.1.0, with text that can be selected and searched, and say that saving drops a byte order mark at the start of the file
+- Follow a file renamed or moved while it is open in the visual editor, or one in a folder renamed or moved: the tab moves to the new path and keeps the unsaved edits, the dirty state, and the undo history, instead of staying on the old path. If the view cannot follow, the edits stay in it and can be written with **Save As**
+- Keep a comment's body and replies when `Backspace`, `Delete`, or a word deletion removes the visible character next to the comment, and keep the line open when nothing visible is left on it
+- Keep nested lists intact, in the document and in comment fields, when deleting, typing, pasting, cutting, or composing with an IME over a range that crosses list levels: both ends join on the line of the item where the range starts, and no item is left without a line of its own, showing its marker on the line of a nested item
+- Apply `Tab`, `Shift+Tab`, and the list buttons to every selected item across list levels. With the caret in a nested item, the list buttons change only the list of that item, and only the button of that list's kind shows as pressed
+- Let `Enter` leave a list from an empty item that holds a nested list: each `Enter` moves the item one level out, instead of splitting off an empty item that the next `Enter` turned back into the same shape
+- Paste copied items with their nested items, and paste nested lists into a nested item from its level, keeping the nesting
+- Apply Markdown-style triggers such as `## `, `- `, and `> ` in a table cell that holds plain text, as in a paragraph; the typed characters used to stay in the cell
+- Convert the code block and horizontal rule triggers, three backticks and `---`, with `Shift+Enter` as well as `Enter`
+- Stop text typed after a deletion from taking on the formatting of the deleted text, which the browser added as its own `b`, `font`, or `span` elements
+- Return the focus to where it was, such as the document, a comment field, or a dialog field, when you come back to the view from another editor group or the terminal. Keystrokes used to go nowhere until you clicked, and a dialog put the focus on its first field
+- Keep the focus in the Explorer when a single click opens an HTML file in the visual editor as the default editor, as for other files; a double click moves the focus to the editor
+
+### Security
+
+- Update DOMPurify, which Mermaid uses to sanitize diagrams, to 3.5.1
+- Update the development dependencies `minimatch` (11.0.10) and `glob` (14.0.7) to patched versions
+
 ## [1.2.0] - 2026-11-19
 
 This release updates the Agent Skill. Run `npx skills add Ymmy833y/Agentic-HTML-Visual-Editor` again to install the new version.
