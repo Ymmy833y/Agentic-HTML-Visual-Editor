@@ -175,10 +175,13 @@ function unwrapItem(item: Element): ChildNode[] {
  * the reference, a newline also goes on the reference's side so the reference does not share a line with the
  * last inserted node. On replacement, the newlines around the list stay as they are.
  *
+ * A whole-line delete that takes an item with its line puts the item's nested lists into the gap with this same
+ * step, so both leave the same newlines around what they place.
+ *
  * @param outputs What to place (blocks, paragraphs, HTML comments), in document order.
  * @param gap The list gap.
  */
-function insertAtGap(outputs: readonly ChildNode[], gap: ListGap): void {
+export function insertAtGap(outputs: readonly ChildNode[], gap: ListGap): void {
   const document = gap.reference.ownerDocument;
   const separator = (): Text => document.createTextNode(BLOCK_SEPARATOR_TEXT);
   const separated = outputs.flatMap((output, index) => (index === 0 ? [output] : [separator(), output]));

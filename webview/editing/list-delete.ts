@@ -309,13 +309,21 @@ function removeTarget(target: Element, progress: BlockRewriteProgress): void {
 /**
  * Moves the own content of an item with block children to the end of the merge target.
  *
- * @param item The item.
+ * A range delete over list levels moves the rest of the line it ends in with this same step, so the two joins
+ * carry and drop the same nodes.
+ *
+ * @param item The item, or a paragraph that is an item line (all of its children are moved).
  * @param target The merge target.
- * @returns The merge point. When the own content is empty, it is removed instead of moved, and the end of the
- *   merge target is returned.
+ * @param before The child of the merge target to put the content right before. When `null`, the content goes
+ *   to the end.
+ * @returns The merge point. When the own content is empty, it is removed instead of moved, and the position it
+ *   would have gone to is returned.
  */
-function moveOwnContent(item: Element, target: Element): MergePoint {
-  const point = { container: target, offset: target.childNodes.length };
+export function moveOwnContent(item: Element, target: Element, before: ChildNode | null = null): MergePoint {
+  const point = {
+    container: target,
+    offset: before === null ? target.childNodes.length : [...target.childNodes].indexOf(before),
+  };
   const ownContent = collectOwnContent(item, findFirstBlockChild(item));
   if (isEmptyContent(ownContent)) {
     // The placeholder of an empty line is not content. Left in place, it would be carried along with the
@@ -336,7 +344,9 @@ function moveOwnContent(item: Element, target: Element): MergePoint {
   while (end > start && isSeparator(ownContent[end - 1])) {
     end -= 1;
   }
-  target.append(...ownContent.slice(start, end));
+  for (const node of ownContent.slice(start, end)) {
+    target.insertBefore(node, before);
+  }
   return point;
 }
 

@@ -26,6 +26,19 @@ describe('removing editing artifacts', () => {
     expect(clean(html)).not.toContain('<br>');
   });
 
+  it('drops a br after content in a list item when only nested lists follow it, keeping the newline before them', () => {
+    expect(clean('<ul><li>a<br>\n<ul><li>b</li></ul>\n<ol><li>c</li></ol></li></ul>'))
+      .toBe('<ul><li>a\n<ul><li>b</li></ul>\n<ol><li>c</li></ol></li></ul>');
+  });
+
+  it.each([
+    '<ul><li><br>\n<ul><li>b</li></ul></li></ul>',
+    '<ul><li>a<br>\n<ul><li>b</li></ul>\n<p>c</p></li></ul>',
+    '<div>a<br><ul><li>b</li></ul></div>',
+  ])('keeps a br before a nested list when it holds an empty line, something else follows the list, or it is not in an item: %s', (html) => {
+    expect(clean(html)).toBe(html);
+  });
+
   it('keeps a br when an NBSP follows it, because the NBSP is displayed content', () => {
     expect(clean('<p>a<br>&nbsp;</p>')).toBe('<p>a<br>&nbsp;</p>');
   });

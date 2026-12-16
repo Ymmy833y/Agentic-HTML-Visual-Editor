@@ -75,7 +75,7 @@ export function createDeleteRule(root: Element, hooks?: EditingHooks): InputRule
     if (!range.collapsed) {
       // Default deletion would differ from Enter and paste over the same range because default merging inserts a
       // formatting `span` and does not restore deleted line breaks.
-      const target = prepareTargetBlock(root, range, hooks);
+      const target = prepareTargetBlock(root, range, hooks, true);
       return target === undefined ? 'consumed' : 'edited';
     }
 

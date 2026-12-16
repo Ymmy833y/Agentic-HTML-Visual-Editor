@@ -164,6 +164,32 @@ describe('rewrapping', () => {
       .toBe('<ul><li>c</li><li>d</li></ul>');
   });
 
+  it('wraps a range from the line of an item into its nested list in that item and the list it is in', () => {
+    const root = mountRoot('<ol start="3"><li>ab<ul><li>cd</li><li>ef</li></ul></li></ol>');
+
+    expect(wrapToHtml(rangeBetween(root, ['ol > li', 1], ['li li + li', 1]), root))
+      .toBe('<ol start="3"><li>b<ul><li>cd</li><li>e</li></ul></li></ol>');
+  });
+
+  it('wraps a range from the paragraph that is the line of an item into its nested list in that item and its list', () => {
+    const root = mountRoot('<ul><li><p>ab</p><ul><li>cd</li></ul></li></ul>');
+
+    expect(wrapToHtml(rangeBetween(root, ['li > p', 0], ['li li', 1]), root))
+      .toBe('<ul><li><p>ab</p><ul><li>c</li></ul></li></ul>');
+  });
+
+  it('does not wrap a range from the end of the line of an item into its nested list in the item', () => {
+    const root = mountRoot('<ul><li>ab<ul><li>cd</li></ul></li></ul>');
+
+    expect(wrapToHtml(rangeBetween(root, ['ul > li', 2], ['li li', 1]), root)).toBe('<ul><li>c</li></ul>');
+  });
+
+  it('does not wrap a range from a nested item into a paragraph after the nested list in the item holding both', () => {
+    const root = mountRoot('<ul><li>ab<ul><li>cd</li></ul><p>ef</p></li></ul>');
+
+    expect(wrapToHtml(rangeBetween(root, ['li li', 1], ['ul > li > p', 1]), root)).toBe('<ul><li>d</li></ul><p>e</p>');
+  });
+
   it('wraps a range starting and ending at positions directly under a list in the list, not in inline elements', () => {
     const root = mountRoot('<ul><li>a</li><li>b</li><li>c</li></ul>');
     const list = readElement(root, 'ul');

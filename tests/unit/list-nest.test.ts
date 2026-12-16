@@ -26,12 +26,12 @@ describe('indent', () => {
     expect(root.innerHTML).toBe('<ul><li>a<ul><li>x</li>\n<li id="b">b</li></ul></li></ul>');
   });
 
-  it('creates a new list of the same kind after the last child of the previous item when that is a list of a different kind', () => {
+  it('moves the item to the end of the last child of the previous item when that is a list of a different kind, taking its kind', () => {
     const root = createRoot('<ul><li>a<ol><li>x</li></ol></li><li id="b">b</li></ul>');
 
     indentItems([readElement(root, '#b')], createProgress());
 
-    expect(root.innerHTML).toBe('<ul><li>a<ol><li>x</li></ol>\n<ul><li id="b">b</li></ul></li></ul>');
+    expect(root.innerHTML).toBe('<ul><li>a<ol><li>x</li>\n<li id="b">b</li></ol></li></ul>');
   });
 
   it('leaves the tree unchanged and the progress false for the first item', () => {

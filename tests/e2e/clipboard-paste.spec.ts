@@ -726,13 +726,13 @@ test.describe('inserting the fragment', () => {
     expect(await readBodyHtml(page)).toBe('<ul><li>ab\n<p>X</p></li></ul>');
   });
 
-  test('pasting a list with two items b and c into <li>a|x</li> gives four items a, b, c, and x', async ({ page }) => {
+  test('pasting a list with two items b and c into <li>a|x</li> joins b to a and x to c, giving the two items ab and cx', async ({ page }) => {
     await openPasteEditor(page, '<ul><li>ax</li></ul>');
     await placeCaretAt(page, at(`${EDITOR_ROOT} li`, 1, 0));
 
     await dispatchPaste(page, { 'text/plain': 'b\nc', 'text/html': '<ul><li>b</li><li>c</li></ul>' });
 
-    expect(await page.locator(`${EDITOR_ROOT} ul > li`).allTextContents()).toEqual(['a', 'b', 'c', 'x']);
+    expect(await page.locator(`${EDITOR_ROOT} ul > li`).allTextContents()).toEqual(['ab', 'cx']);
   });
 
   test('pasting a two-item list into an empty item replaces the empty item with the two items', async ({ page }) => {
@@ -979,6 +979,66 @@ test.describe('inserting the fragment', () => {
     await pressPrimaryShortcut(page, 'V');
 
     expect(await readBodyHtml(page)).toBe('<h2>T</h2>\n<p>P</p>\n<p>ab</p>\n<h2>T</h2>\n<p>P</p>\n<p>cd</p>');
+  });
+});
+
+test.describe('pasting into nested lists', () => {
+  /** A numbered list three levels deep, followed by a paragraph. */
+  const NESTED_LISTS = '<ol><li>Prepare the build<ul><li>Update the version<ul><li>package.json</li><li>CHANGELOG</li></ul></li>'
+    + '<li>Write the changelog</li></ul></li><li>Publish</li></ol>\n<p>Para</p>';
+  const SECOND_LEVEL = `${EDITOR_ROOT} ol > li > ul > li`;
+  const THIRD_LEVEL = `${SECOND_LEVEL} > ul > li`;
+
+  test('copying an item together with its nested items and pasting it into an empty item after the last item puts it in as an item with its nested items', async ({ page }) => {
+    await openPasteEditor(page, NESTED_LISTS);
+    await selectRange(page, at(SECOND_LEVEL, 0, 0), at(`${THIRD_LEVEL} + li`, 9, 0));
+    await pressPrimaryShortcut(page, 'C');
+    await placeCaretAt(page, at(`${EDITOR_ROOT} ol > li + li`, 7, 0));
+    await page.keyboard.press('Enter');
+
+    await pressPrimaryShortcut(page, 'V');
+
+    expect(await readBodyHtml(page)).toBe('<ol><li>Prepare the build<ul><li>Update the version<ul><li>package.json</li><li>CHANGELOG</li></ul></li>'
+      + '<li>Write the changelog</li></ul></li><li>Publish</li>\n'
+      + '<li>Update the version\n<ul>\n<li>package.json</li>\n<li>CHANGELOG</li>\n</ul>\n</li></ol>\n<p>Para</p>');
+  });
+
+  test('pasting an outside list with a nested item into an empty third-level item puts it in from that level, keeping the nesting', async ({ page }) => {
+    await openPasteEditor(page, NESTED_LISTS);
+    await placeCaretAt(page, at(`${THIRD_LEVEL} + li`, 9, 0));
+    await page.keyboard.press('Enter');
+
+    await paste(page, { 'text/plain': 'One\nTwo\nThree', 'text/html': '<ul><li>One<ul><li>Two</li></ul></li><li>Three</li></ul>' });
+
+    expect(await readBodyHtml(page)).toBe('<ol><li>Prepare the build<ul><li>Update the version<ul><li>package.json</li><li>CHANGELOG</li>\n'
+      + '<li>One\n<ul>\n<li>Two</li>\n</ul>\n</li>\n<li>Three</li></ul></li>'
+      + '<li>Write the changelog</li></ul></li><li>Publish</li></ol>\n<p>Para</p>');
+  });
+
+  test('pasting outside nested lists at the end of a paragraph and at the end of an item puts them in after it, keeping the nesting', async ({ page }) => {
+    await openPasteEditor(page, NESTED_LISTS);
+    await placeCaretAt(page, at(`${EDITOR_ROOT} > p`, 4, 0));
+    await paste(page, { 'text/plain': 'a\nb\nc', 'text/html': '<ol><li>a<ol><li>b<ol><li>c</li></ol></li></ol></li></ol>' });
+    await placeCaretAt(page, at(`${SECOND_LEVEL} + li`, 19, 0));
+
+    await paste(page, { 'text/plain': 'd\ne', 'text/html': '<ul><li>d<ul><li>e</li></ul></li></ul>' });
+
+    expect(await readBodyHtml(page)).toBe('<ol><li>Prepare the build<ul><li>Update the version<ul><li>package.json</li><li>CHANGELOG</li></ul></li>'
+      + '<li>Write the changelog</li>\n<li>d\n<ul>\n<li>e</li>\n</ul>\n</li></ul></li><li>Publish</li></ol>\n<p>Para</p>\n'
+      + '<ol>\n<li>a\n<ol>\n<li>b\n<ol>\n<li>c</li>\n</ol>\n</li>\n</ol>\n</li>\n</ol>');
+  });
+
+  test('pasting three lines of text in the middle of an item line makes each line an item, and Ctrl+Shift+V pastes lines without formatting', async ({ page }) => {
+    await openPasteEditor(page, NESTED_LISTS);
+    await placeCaretAt(page, at(THIRD_LEVEL, 7, 0));
+    await paste(page, { 'text/plain': 'a\nb\nc' });
+    await placeCaretAt(page, at(`${EDITOR_ROOT} ol > li + li`, 7, 0));
+    await writeClipboard(page, { 'text/plain': 'X\nY', 'text/html': '<b>X</b><br><b>Y</b>' });
+
+    await pastePlainText(page);
+
+    await expect.poll(() => readBodyHtml(page)).toBe('<ol><li>Prepare the build<ul><li>Update the version<ul><li>packagea</li>\n<li>b</li>\n'
+      + '<li>c.json</li><li>CHANGELOG</li></ul></li><li>Write the changelog</li></ul></li><li>PublishX</li>\n<li>Y</li></ol>\n<p>Para</p>');
   });
 });
 
