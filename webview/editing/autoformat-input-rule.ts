@@ -1,10 +1,11 @@
 import { applyAutoformat } from './autoformat';
 import type { AutoformatTable } from './autoformat';
 import type { EditingSession } from './editing-session';
-import type { DiagnosticReporter } from './input-dispatcher';
+import type { DiagnosticReporter, InputRule } from './input-dispatcher';
 
 /**
- * Registers the markdown-style autoformat rules, one for text input and one for paragraph insertion.
+ * Registers the markdown-style autoformat rules: one for text input, and one shared by paragraph insertion and line
+ * break insertion.
  *
  * The rules use the edit attempt the input dispatcher opened; they neither open nor close one themselves, and do not
  * change its grouping. Replacing the document replaces the editing session, so call this again every time it is
@@ -30,9 +31,13 @@ export function registerAutoformatRules(
     return match === undefined ? 'pass' : applyAutoformat(match, reportDiagnostic);
   });
 
-  session.registerRule('insertParagraph', ({ root, range }) => {
+  const enterRule: InputRule = ({ root, range }) => {
     const match = table.findMatch('enter', root, range);
-    // An Enter that does not match proceeds to the later rules and the built-in replacement.
+    // An Enter that does not match proceeds to the later rules and the built-in replacement, and a Shift+Enter to the
+    // later rules and the default line break.
     return match === undefined ? 'pass' : applyAutoformat(match, reportDiagnostic);
-  });
+  };
+  session.registerRule('insertParagraph', enterRule);
+  // Shift+Enter after a marker carries the same intent as Enter, so a line break insertion commits as well.
+  session.registerRule('insertLineBreak', enterRule);
 }

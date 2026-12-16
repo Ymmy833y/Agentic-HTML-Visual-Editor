@@ -1,4 +1,5 @@
 import { INLINE_RUN_TAG_NAMES, findBlock } from './block';
+import { findItemLineAt, isAtItemLineEnd, isListItem, readListKind } from './list-structure';
 
 /**
  * Parent-required elements: list items, table sections, rows, cells, captions, and column definitions, and the titles
@@ -86,8 +87,8 @@ export function cloneRangeFragment(range: Range): RangeFragment {
  * Cloning a range does not copy the ancestors that contain it. Selecting just a word loses its formatting and links,
  * and a run of only cells or items has its table or list elements discarded at the paste destination. A range inside
  * one block is wrapped with the run elements up to that block (the block itself is not copied). A range with
- * parent-required elements at its top level is wrapped with the ancestors up to the nearest list, table, or
- * collapsible section.
+ * parent-required elements at its top level, and a range that copies an item together with its nested list, are
+ * wrapped with the ancestors up to the nearest list, table, or collapsible section.
  *
  * @param copied The fragment to rewrap and its mapping. The fragment's children are only moved, never recreated, so
  *   the mapping still resolves.
@@ -95,6 +96,13 @@ export function cloneRangeFragment(range: Range): RangeFragment {
  * @param root The editor root.
  */
 export function wrapRangeFragment(copied: RangeFragment, range: Range, root: Element): void {
+  if (isItemCopy(copied.fragment, range, root)) {
+    // Without the item and its list, the line of the item would be pasted as a paragraph, and only its nested list as
+    // a list.
+    wrapUpToContainer(copied.fragment, range.commonAncestorContainer, root);
+    return;
+  }
+
   const block = findBlock(range.startContainer, root) ?? root;
   if (block === (findBlock(range.endContainer, root) ?? root)) {
     const inlines = readAncestorsBelow(range.commonAncestorContainer, block);
@@ -110,16 +118,57 @@ export function wrapRangeFragment(copied: RangeFragment, range: Range, root: Ele
     }
   }
 
-  if (![...copied.fragment.children].some((child) => PARENT_REQUIRED_TAG_NAMES.has(child.localName))) {
-    return;
+  if ([...copied.fragment.children].some((child) => PARENT_REQUIRED_TAG_NAMES.has(child.localName))) {
+    wrapUpToContainer(copied.fragment, range.commonAncestorContainer, root);
   }
-  const ancestors = readAncestorsBelow(range.commonAncestorContainer, root);
+}
+
+/**
+ * Determines whether a range copies an item together with its nested list: the item holds both ends, the range starts
+ * on its line before the end of the line, and the copy holds a list at its top level.
+ *
+ * A range that starts at the end of the line copies none of the line. Wrapped in the item, it would make an item
+ * without a line.
+ *
+ * @param fragment The cloned fragment.
+ * @param range The cloned range.
+ * @param root The editor root.
+ * @returns `true` when the fragment is to be wrapped in the item and the list it is in.
+ */
+function isItemCopy(fragment: DocumentFragment, range: Range, root: Element): boolean {
+  const item = range.commonAncestorContainer;
+  if (
+    !(item instanceof Element)
+    || !isListItem(item)
+    || ![...fragment.children].some((child) => readListKind(child) !== undefined)
+  ) {
+    return false;
+  }
+  const line = findItemLineAt(range.startContainer, range.startOffset, root);
+  if (line?.item !== item) {
+    return false;
+  }
+  const start = range.cloneRange();
+  start.collapse(true);
+  return !isAtItemLineEnd(start, line);
+}
+
+/**
+ * Wraps the fragment's children with the ancestors of the common ancestor, from itself up to the nearest list, table,
+ * or collapsible section, innermost first.
+ *
+ * @param fragment The fragment.
+ * @param common The common ancestor of the cloned range.
+ * @param root The editor root.
+ */
+function wrapUpToContainer(fragment: DocumentFragment, common: Node, root: Element): void {
+  const ancestors = readAncestorsBelow(common, root);
   const container = ancestors.findIndex((element) => CONTAINER_TAG_NAMES.has(element.localName));
   if (container === -1) {
     return;
   }
   for (const element of ancestors.slice(0, container + 1)) {
-    wrapChildren(copied.fragment, element);
+    wrapChildren(fragment, element);
   }
 }
 

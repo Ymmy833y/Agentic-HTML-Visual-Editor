@@ -53,9 +53,17 @@ interface CapturedSelection {
   readonly selection: EncodedSelection;
 }
 
+/** An element that can receive focus. */
+type FocusTarget = HTMLElement | SVGElement;
+
 /** A deferred return. One without a selection to restore returns focus only. */
 interface DeferredReturn {
   readonly selection: EncodedSelection | undefined;
+  /**
+   * The place before leaving the view, when it is outside the editing areas. `undefined` returns to the editing area,
+   * which is also where focus goes when the place can no longer receive it.
+   */
+  readonly place: FocusTarget | undefined;
 }
 
 /**
@@ -65,13 +73,21 @@ interface DeferredReturn {
  * Whether the selection survives while focus is in an item bar depends on the browser, so the
  * selection to restore is captured at the moment focus leaves the editor root. While the view does
  * not have focus, the return is deferred so as not to steal keystrokes from another editor, and it
- * is carried out once it becomes possible. Exactly one is created per view, at startup.
+ * is carried out once it becomes possible. When the view gains focus, focus also goes back to the
+ * place before leaving. Exactly one is created per view, at startup.
  */
 export class EditorReturn {
   // The selection at the moment focus left an editing area for an item bar.
   private captured: CapturedSelection | undefined;
 
   private deferred: DeferredReturn | undefined;
+
+  // The element that last received focus in the view. Focus has already left it by the time the view loses focus,
+  // so this is what tells the place before leaving.
+  private lastFocused: Element | undefined;
+
+  // The editor root and the fields of the comment popup. Focus last in one of them returns to the editing area.
+  private readonly areas = new Set<HTMLElement>();
 
   // Set while this object itself is returning focus. A focusin during that time neither returns
   // focus again nor discards the captured selection.
@@ -87,6 +103,10 @@ export class EditorReturn {
     private readonly ports: EditorReturnPorts,
   ) {
     view.addEventListener('focus', () => this.handleViewFocused());
+    // Listened to in the capture phase, so that the element is recorded even when a listener stops propagation.
+    view.document.addEventListener('focusin', (event) => {
+      this.lastFocused = event.target instanceof Element ? event.target : undefined;
+    }, true);
   }
 
   /**
@@ -98,6 +118,7 @@ export class EditorReturn {
    * @param root The editing area.
    */
   attach(root: HTMLElement): void {
+    this.areas.add(root);
     root.addEventListener('focusout', (event) => this.handleEditorFocusOut(event, root));
     root.addEventListener('focusin', (event) => this.handleEditorFocusIn(event, root));
     root.addEventListener('pointerdown', () => this.handleEditorPointerDown());
@@ -239,32 +260,55 @@ export class EditorReturn {
    * @param selection The selection to restore. `undefined` when none was captured.
    */
   deferReturn(selection: EncodedSelection | undefined): void {
-    this.deferred = { selection };
+    this.deferred = { selection, place: undefined };
     this.captured = undefined;
   }
 
   /**
-   * Once the stop lifts, carries out the deferred return if possible. Otherwise the deferred return
-   * is kept.
+   * Once the stop lifts, discards the deferred return if the view has focus and an element has it. Otherwise carries
+   * it out if possible, and keeps it if not.
+   *
+   * The check waits for a microtask, because an action dialog lifts its stop before it reports that it closed, and that
+   * report moves focus back to where it was when the dialog opened; checking at once would pass focus through the
+   * editing area on the way. If kept while an element has focus, the deferred return would send focus to an old place
+   * the next time the view gains focus.
    */
   handleResumed(): void {
-    this.resumeDeferred();
+    queueMicrotask(() => {
+      if (this.ports.hasViewFocus() && this.readFocusedElement() !== undefined) {
+        this.deferred = undefined;
+        return;
+      }
+      this.resumeDeferred();
+    });
   }
 
   /**
-   * When the view gains focus, carries out or discards the deferred return.
+   * When the view gains focus, returns focus to the place before leaving, or carries out the deferred return.
    *
-   * If an element already has focus, the deferred return is discarded so as not to take away the
-   * place the user chose.
+   * The frame that hosts the view does not give focus back to the element that had it: focus stays on the body while
+   * the selection still shows, and keystrokes go nowhere. So when no element has focus, a return to the place before
+   * leaving is deferred and carried out under the same conditions as any deferred return. A return deferred while the
+   * view did not have focus is more specific, so it is kept. If an element already has focus, the deferred return is
+   * discarded so as not to take away the place the user chose.
    */
   handleViewFocused(): void {
-    if (this.deferred === undefined) {
-      return;
-    }
     if (this.readFocusedElement() !== undefined) {
       this.deferred = undefined;
       return;
     }
+    this.deferred ??= { selection: undefined, place: this.readPlaceBeforeLeaving() };
+    this.resumeDeferred();
+  }
+
+  /**
+   * After the first mount, carries out the deferred return if possible.
+   *
+   * The view can gain focus before the document arrives, when there is no editing area to return to yet. That return
+   * is carried out here, and with no selection in the editor root the browser places the caret at the start of the
+   * document.
+   */
+  handleMounted(): void {
     this.resumeDeferred();
   }
 
@@ -278,8 +322,9 @@ export class EditorReturn {
    */
   handleDocumentReplaced(): void {
     this.captured = undefined;
-    if (this.deferred !== undefined) {
-      this.deferred = { selection: undefined };
+    const deferred = this.deferred;
+    if (deferred !== undefined) {
+      this.deferred = { selection: undefined, place: deferred.place };
     }
   }
 
@@ -338,7 +383,26 @@ export class EditorReturn {
     return this.captured?.root === root ? this.captured?.selection : undefined;
   }
 
-  /** Carries out the deferred return if there is one and the conditions for it are met. */
+  /**
+   * Returns the place before leaving when it is outside the editing areas.
+   *
+   * @returns The element, or `undefined` when focus was last in an editing area, when no element has received focus
+   *   yet, or when the element is not one that can receive focus.
+   */
+  private readPlaceBeforeLeaving(): FocusTarget | undefined {
+    const place = this.lastFocused;
+    if (place === undefined || [...this.areas].some((area) => area.contains(place))) {
+      return undefined;
+    }
+    return place instanceof HTMLElement || place instanceof SVGElement ? place : undefined;
+  }
+
+  /**
+   * Carries out the deferred return if there is one and the conditions for it are met.
+   *
+   * Focus goes to the place before leaving, and to the editing area when there is none or it can no longer receive
+   * focus. Without an editing area, before the first mount, the deferred return is kept.
+   */
   private resumeDeferred(): void {
     const deferred = this.deferred;
     if (
@@ -349,11 +413,35 @@ export class EditorReturn {
     ) {
       return;
     }
+    if (deferred.place !== undefined && this.focusPlace(deferred.place)) {
+      return;
+    }
     const root = this.ports.readEditorRoot();
     if (root === undefined) {
       return;
     }
     this.focusRoot(root, deferred.selection);
+  }
+
+  /**
+   * Moves focus to the place before leaving, and discards the deferred return once focus is there.
+   *
+   * The captured selection is kept, so that Esc from an item bar still restores it.
+   *
+   * @param place The place before leaving.
+   * @returns Whether focus is on the place. False when it has been removed, hidden or disabled since.
+   */
+  private focusPlace(place: FocusTarget): boolean {
+    if (!place.isConnected) {
+      return false;
+    }
+    // Without preventScroll the browser would scroll the place into view, moving a document the user left scrolled.
+    place.focus({ preventScroll: true });
+    if (this.view.document.activeElement !== place) {
+      return false;
+    }
+    this.deferred = undefined;
+    return true;
   }
 
   /**

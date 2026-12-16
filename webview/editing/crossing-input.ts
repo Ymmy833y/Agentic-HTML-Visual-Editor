@@ -5,6 +5,7 @@ import { placeCaret, readSelectionRange } from './caret';
 import { placeRangeInEmptyCode } from './code-block-text';
 import { insertTextAfterDeletion } from './details-guard';
 import type { DiagnosticReporter } from './input-dispatcher';
+import { isListLevelCrossingRange } from './list-range-join';
 import { isBetweenBlocksPosition } from './materialization';
 import { isStructureCrossingRange } from './structure-boundary';
 
@@ -17,12 +18,13 @@ const LINE_CONTENT_SELECTOR = 'img, br, comment';
  * The browser's default replacement, over a structure-crossing range, deletes table rows and captions as whole elements and moves the rest of the following paragraph into the start cell,
  * `pre` or title. Over a range whose start is at a between-blocks position, even without crossing a structure, it turns the following paragraph or the whole document
  * into bare text. Over a range that starts right before a whole diagram or ends right after one, it replaces only what lies between the positions the caret
- * can rest on, so a diagram that select-all took in at an edge of the range stays behind. All three are deleted with the range delete before inserting.
+ * can rest on, so a diagram that select-all took in at an edge of the range stays behind. Over a range over list levels, it leaves the items between the
+ * ends without a line. All four are deleted with the range delete before inserting.
  *
  * @param range The selection range.
  * @param root The editor root.
- * @returns `true` if there is a range selection that is a structure-crossing range, starts at a between-blocks position, or starts right before or ends
- *   right after a whole diagram.
+ * @returns `true` if there is a range selection that is a structure-crossing range, starts at a between-blocks position, starts right before or ends
+ *   right after a whole diagram, or is over list levels.
  */
 export function needsRangeReplacement(range: Range, root: Element): boolean {
   if (range.collapsed) {
@@ -30,7 +32,8 @@ export function needsRangeReplacement(range: Range, root: Element): boolean {
   }
   return isStructureCrossingRange(range, root)
     || isBetweenBlocksPosition(root, range.startContainer, range.startOffset)
-    || holdsDiagramAtEdge(range, root);
+    || holdsDiagramAtEdge(range, root)
+    || isListLevelCrossingRange(range, root);
 }
 
 /**
@@ -80,10 +83,11 @@ export function insertLineBreak(range: Range, root: Element, progress: BlockRewr
 }
 
 /**
- * As a composition start hook, collapses the selection to its start only for a structure-crossing range.
+ * As a composition start hook, collapses the selection to its start only for a structure-crossing range or a range over list levels.
  *
  * The composition text cannot be stopped, and typing with a structure-crossing range selected lets the default delete remove the table skeleton or titles.
- * Collapsing without deleting the range stays consistent with rolling back an uncommitted composition, and the composed characters become an insertion at the start.
+ * Over list levels, it leaves items without a line. Collapsing without deleting the range stays consistent with rolling back an uncommitted composition,
+ * and the composed characters become an insertion at the start.
  *
  * @param root The editor root.
  * @param reportDiagnostic The diagnostic reporter for maintainers.
@@ -91,7 +95,7 @@ export function insertLineBreak(range: Range, root: Element, progress: BlockRewr
 export function collapseStructureCrossingSelection(root: Element, reportDiagnostic: DiagnosticReporter): void {
   try {
     const range = readSelectionRange(root);
-    if (range === undefined || !isStructureCrossingRange(range, root)) {
+    if (range === undefined || !(isStructureCrossingRange(range, root) || isListLevelCrossingRange(range, root))) {
       return;
     }
     placeCaret(range.startContainer, range.startOffset);

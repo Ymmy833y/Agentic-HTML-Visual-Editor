@@ -236,6 +236,16 @@ describe('pruning attributes', () => {
     expect(prune(html)).toBe(html);
   });
 
+  it('a Google Docs list item loses its wrapper and style but keeps dir, role, and aria-level', () => {
+    const html = '<meta charset="utf-8"><b style="font-weight:normal;" id="docs-internal-guid-1a2b">'
+      + '<ul style="margin-top:0;" dir="ltr"><li dir="ltr" style="list-style-type:disc;" aria-level="1">'
+      + '<p dir="ltr" style="line-height:1.38;" role="presentation"><span style="font-size:11pt;">a</span></p>'
+      + '</li></ul></b>';
+
+    expect(serialize(buildPasteFragment(html)))
+      .toBe('<ul dir="ltr"><li dir="ltr" aria-level="1"><p dir="ltr" role="presentation">a</p></li></ul>');
+  });
+
   it('opaque black text colors and transparent background colors are dropped', () => {
     expect(prune('<p><span style="color: #000000">a</span><span style="color: black">b</span>'
       + '<span style="background-color: transparent">c</span><span style="background-color: rgba(255, 255, 255, 0)">d</span></p>'))

@@ -4,6 +4,7 @@ import {
   fillPlaceholder,
   hasBlockChild,
   insertBlock,
+  isEmptyBlock,
   isHtmlWhitespaceOnly,
 } from './block';
 import type { BlockRewriteProgress } from './block-format';
@@ -17,7 +18,6 @@ import {
   isAtItemLineEnd,
   isAtItemLineStart,
   isBlankItem,
-  isEmptyItem,
   readListKind,
 } from './list-structure';
 import type { ItemLine } from './list-structure';
@@ -40,6 +40,10 @@ export type ListEnter =
  * An item with block children is split into items rather than getting a line break within a block, which keeps
  * Enter distinct from a line break within a block. A non-empty inline-only item is left to block splitting.
  *
+ * An item whose line is empty is outdented whatever it holds after the line. Splitting it would put an empty item
+ * at the start of its nested list, and the next Enter would outdent that item back into the same shape, so Enter
+ * could never leave the list.
+ *
  * @param root The editor root.
  * @param range The range.
  * @returns How it is taken over, or `undefined` when it is not taken over.
@@ -56,10 +60,34 @@ export function readListEnter(root: Element, range: Range): ListEnter | undefine
   if (line === undefined) {
     return undefined;
   }
-  if (range.collapsed && isEmptyItem(line.item)) {
+  if (range.collapsed && isEmptyLine(line)) {
     return { kind: 'outdent' };
   }
   return hasBlockChild(line.item) ? { kind: 'split', line } : undefined;
+}
+
+/**
+ * Determines whether an item line shows nothing.
+ *
+ * @param line The item line.
+ * @returns `true` when the line holds only whitespace and at most one `br`.
+ */
+function isEmptyLine(line: ItemLine): boolean {
+  if (line.block !== undefined) {
+    return isEmptyBlock(line.block);
+  }
+  const boundary = findFirstBlockChild(line.item);
+  let breaks = 0;
+  for (let node = line.item.firstChild; node !== null && node !== boundary; node = node.nextSibling) {
+    if (node instanceof Text && isHtmlWhitespaceOnly(node.data)) {
+      continue;
+    }
+    if (!(node instanceof Element) || node.localName !== 'br' || breaks > 0) {
+      return false;
+    }
+    breaks += 1;
+  }
+  return true;
 }
 
 /**

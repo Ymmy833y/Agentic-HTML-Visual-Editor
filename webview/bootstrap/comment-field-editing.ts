@@ -23,6 +23,7 @@ import { updateImage } from '../editing/image-edit';
 import { insertImage } from '../editing/image-insert';
 import type { ImageInsertPorts } from '../editing/image-insert';
 import { insertLink } from '../editing/link-insert';
+import { attachListReceivers } from '../editing/list-click';
 import { registerListRules } from '../editing/list-input-rule';
 import { registerListShortcuts } from '../editing/list-shortcuts';
 import { registerPendingFormatRules } from '../editing/pending-format-rule';
@@ -189,6 +190,7 @@ export function attachCommentFieldEditing(field: CommentField, deps: CommentFiel
   registerHtmlPasteRule(session, deps.documentUri, deps.resourceRootUri, reportDiagnostic);
 
   attachDetailsReceivers(blockPorts, root);
+  attachListReceivers(root);
   const receiver = attachShortcutReceiver(root, deps.platform, reportDiagnostic);
   registerFormatShortcuts(receiver, {
     runFormatCommand: (operation) => runFormatOperation(formatPorts, operation, 'command'),
@@ -310,7 +312,7 @@ export function attachCommentFieldEditing(field: CommentField, deps: CommentFiel
     isComposing,
     isInputStopped,
     runCommandEdit: (kind, command) => session.runCommandEdit(kind, command),
-    deleteRange: (range) => session.deleteRange(range),
+    deleteRange: (range, pureDelete) => session.deleteRange(range, pureDelete),
     reportDiagnostic,
   });
   deps.codeBlockCopy?.addRoot(root, deps.popupElement);

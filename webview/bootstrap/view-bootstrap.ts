@@ -64,6 +64,7 @@ import { updateImage } from '../editing/image-edit';
 import { insertImage } from '../editing/image-insert';
 import type { ImageInsertPorts } from '../editing/image-insert';
 import { insertLink } from '../editing/link-insert';
+import { attachListReceivers } from '../editing/list-click';
 import { registerListRules } from '../editing/list-input-rule';
 import { PendingFormat } from '../editing/pending-format';
 import { registerPendingFormatRules } from '../editing/pending-format-rule';
@@ -641,7 +642,8 @@ function applyDocumentText(text: string, target: MountTarget): UnopenableReason 
   registerQuoteDeleteRules(nextEditingSession, blockCommandPorts);
   registerBlockRules(nextEditingSession, blockCommandPorts);
   // Rules are tried in the order they are registered. Autoformat comes before the blockquote rule, which would
-  // otherwise turn the Enter after ``` on a line of a bare blockquote into a line break.
+  // otherwise turn the Enter after ``` on a line of a bare blockquote into a line break, and before the cell Enter
+  // rule, which would otherwise split a bare cell holding ``` or --- into paragraphs.
   registerAutoformatRules(
     nextEditingSession,
     autoformatTable,
@@ -737,6 +739,12 @@ function mountDocument(message: InitializeMessage, view: Window, channel: HostCh
   // Input is stopped before responding because the host starts the connection when it sees the response.
   if (mounted && message.restoring === true) {
     readShell(view).overlay.present(INPUT_STOP_REASON.restoreIncomplete, BLANK_OVERLAY_CONTENT);
+  }
+
+  // The view can gain focus before the document arrives, when there is no editing area to return focus to yet. That
+  // return is carried out now; during the restoring display it waits until the stop ends.
+  if (mounted) {
+    readShell(view).editorReturn.handleMounted();
   }
 
   const initializationId: unknown = message.initializationId;
@@ -1015,6 +1023,7 @@ function mountInitialDocument(message: InitializeMessage, view: Window, channel:
   // The receivers are attached regardless of whether a toolbar exists. The editor root stays the same
   // element even across a tree swap, so this only needs to happen once.
   attachDetailsReceivers(blockCommandPorts, target.root);
+  attachListReceivers(target.root);
 
   // The shortcut receiver is likewise attached only once, regardless of whether a toolbar exists. The shortcut
   // platform is decided only once, here, and never changes afterwards.
@@ -1266,7 +1275,7 @@ function mountInitialDocument(message: InitializeMessage, view: Window, channel:
     isComposing: () => readEditingSession()?.isComposing === true,
     isInputStopped: () => viewShell.inputStop.isStopped(),
     runCommandEdit: (kind, command) => readEditingSession()?.runCommandEdit(kind, command) ?? false,
-    deleteRange: (range) => readEditingSession()?.deleteRange(range),
+    deleteRange: (range, pureDelete) => readEditingSession()?.deleteRange(range, pureDelete),
     reportDiagnostic: (detail) => postDiagnostic(channel, detail),
   };
   attachClipboardCopy(target.root, clipboardCopyPorts);

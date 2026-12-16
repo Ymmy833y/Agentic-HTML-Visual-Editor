@@ -83,7 +83,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
   const exportPdfPorts = createExportPdfPorts(errorReporter, localizer, context.extensionUri);
   context.subscriptions.push(registerExportAsPdfCommand(sessionRegistry, exportPdfPorts));
   // One set of ports for the command and the test drive hook, so the hook goes through the path the command takes.
-  const addFileToChatPorts = createAddFileToChatPorts(errorReporter);
+  const addFileToChatPorts = createAddFileToChatPorts(errorReporter, localizer);
   context.subscriptions.push(registerAddFileToChatCommand(sessionRegistry, addFileToChatPorts));
   context.subscriptions.push(registerSplitNotice(errorReporter));
   // Receive the restricted backup access only when registration completes. This keeps the test support API from
@@ -127,16 +127,21 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
         showSaveDialog: () => Promise.resolve(vscode.Uri.parse(destinationUri)),
       });
     },
-    addFileToChatForTest: async (argument) => {
+    addFileToChatForTest: async (argument, answer) => {
+      const asked: string[] = [];
       const attached: string[] = [];
       await runAddFileToChat(argument, sessionRegistry, {
         ...addFileToChatPorts,
+        askToSave: (sourceUri) => {
+          asked.push(sourceUri.toString());
+          return Promise.resolve(answer);
+        },
         attachFile: (sourceUri) => {
           attached.push(sourceUri.toString());
           return Promise.resolve();
         },
       });
-      return attached;
+      return { asked, attached };
     },
   });
 

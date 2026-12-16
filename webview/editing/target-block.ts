@@ -2,6 +2,7 @@ import { BLOCK_SEPARATOR_TEXT, INLINE_RUN_TAG_NAMES, findBlock } from './block';
 import { deleteRangeContents } from './block-merge';
 import { placeCaret, placeCaretAtStart } from './caret';
 import type { EditingHooks, RangeDeleteKeep } from './editing-hooks';
+import { applyListRangeJoin, narrowToItemLine, readListRangeJoin } from './list-range-join';
 import { isEffectivelyEmpty, materializeBetweenBlocks, materializeParagraph } from './materialization';
 
 // The set is defined in block.ts because the between-blocks position check also reads it. It is still exported from here under the same name
@@ -141,15 +142,21 @@ export function ensureTargetBlock(root: Element, range: Range | undefined): Elem
  * The registered guards are called once each, in registration order, only here: after ensuring a target block and before deleting the range.
  * A call that passes no editing hooks passes an empty keep, giving the same result as when there is no guard.
  *
+ * A range over list levels has its two ends joined into the line of the start item after the delete, and a range
+ * over exactly one item line deletes only the content of that line.
+ *
  * @param root The editor root.
  * @param range The selection range.
  * @param hooks The editing hooks.
+ * @param pureDelete Whether the delete is all the operation does (a range delete with Backspace or Delete, or a cut).
+ *   Only then does a whole-line delete take an item whose line holds nothing else away, with its line.
  * @returns The target block after range deletion, or `undefined` when one cannot be ensured.
  */
 export function prepareTargetBlock(
   root: Element,
   range: Range,
   hooks?: EditingHooks,
+  pureDelete = false,
 ): Element | undefined {
   const block = ensureTargetBlock(root, range);
   if (block === undefined) {
@@ -158,7 +165,15 @@ export function prepareTargetBlock(
   if (range.collapsed) {
     return block;
   }
-  return deleteRangeContents(range, root, block, collectRangeDeleteKeep(range, root, hooks));
+  // Read before the delete: once the range is gone, there is no telling which list items it crossed.
+  const join = readListRangeJoin(range, root, pureDelete);
+  if (join?.kind === 'line') {
+    narrowToItemLine(range, join.line);
+  }
+  const target = range.collapsed
+    ? block
+    : deleteRangeContents(range, root, block, collectRangeDeleteKeep(range, root, hooks));
+  return join === undefined ? target : applyListRangeJoin(join, range, root, target);
 }
 
 /**

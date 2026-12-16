@@ -55,20 +55,28 @@ export function runListOperation(
     case 'switch':
       // No merging after switching the list kind. Merging would also change the kind of the neighbouring list
       // when the switch is reversed.
-      // A switch moves the children by reference, so the lists collected inside stay in the tree after the list
+      // A switch moves the children by reference, so the other lists collected stay in the tree after a list
       // around them is replaced.
       for (const list of rewrite.lists) {
         switchListKind(list, rewrite.to, progress);
       }
       return;
+    // The groups come in the order they are to be rewritten in, so each rewrite finds its items where the selection
+    // found them.
     case 'unwrap':
-      unwrapItems(rewrite.items, progress);
+      for (const group of rewrite.groups) {
+        unwrapItems(group, progress);
+      }
       return;
     case 'indent':
-      indentItems(rewrite.items, progress);
+      for (const group of rewrite.groups) {
+        indentItems(group, progress);
+      }
       return;
     case 'outdent':
-      outdentItems(rewrite.items, progress);
+      for (const group of rewrite.groups) {
+        outdentItems(group, progress);
+      }
       return;
     case 'none':
       return;

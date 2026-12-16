@@ -298,6 +298,22 @@ export type SkeletonWriteOutcome =
   | { readonly kind: 'written' }
   | { readonly kind: 'notWritten'; readonly cause: string };
 
+/** What the view of a document showed when its source file moved, for the document that opens the new file. */
+export interface MovedViewState {
+  /** The view's full text, checked against the history as a save's output is (LF). */
+  readonly text: string;
+  /** The line ending to restore when the new file is written. */
+  readonly lineEnding: LineEnding;
+}
+
+/**
+ * How handing a moved source over ended.
+ *
+ * Nothing mounted is kept apart from a failure: a view that shows no document has nothing to hand over, so the new file
+ * can simply be opened when the document has no edits either.
+ */
+export type SourceMoveOutcome = 'handedOver' | 'notHandedOver' | 'nothingMounted';
+
 /** A port for performing recovery reads and writes within one unit of the operation queue. */
 export interface RecoveryOperationPort {
   /** Waits for the buffer to follow and resolves the current source. */
@@ -495,6 +511,16 @@ export class SaveCoordinator {
   // The dirty text buffer notification still open for this document, or `undefined` when none is. Auto save repeats
   // the failed save on every change event, so without this one notification would pile up per retry.
   private dirtyTextBufferNotice: Promise<void> | undefined;
+
+  // Whether VS Code began to rename or move the source file and whether to follow the move is not decided yet. A source
+  // that cannot be read meanwhile is the file moving away, which following the move takes care of.
+  private sourceMoving = false;
+
+  // The number of renames that began, and its value when the source was last resolved. A write tells from the two
+  // whether a rename began after its source was read.
+  private sourceMoveCount = 0;
+
+  private resolvedSourceMoveCount = 0;
 
   private disposed = false;
 
@@ -823,6 +849,63 @@ export class SaveCoordinator {
       // A reconciliation failure does not stop the queue. It is not actionable by the user, so only record it.
       this.host.reportInternalError(`A source change reconcile ended with an error: ${String(error)}`);
     });
+  }
+
+  /**
+   * Receives that VS Code is about to rename or move the source file.
+   *
+   * Source read and buffer-follow failures go to the diagnostic log while the move is pending. A save that read
+   * the source before this point skips writing to avoid recreating the old file. VS Code reports successful renames,
+   * so the handover decision ends this state.
+   */
+  beginSourceMove(): void {
+    this.sourceMoving = true;
+    this.sourceMoveCount += 1;
+  }
+
+  /** Receives that the move is not followed, so that a source that cannot be read is told to the user again. */
+  endSourceMove(): void {
+    this.sourceMoving = false;
+  }
+
+  /**
+   * Hands the view's content to the document that opens the moved file, as one unit of the operation queue.
+   *
+   * The output is checked against the history as a save's output is, so that nothing the history does not hold is
+   * handed over. Once it is handed over, the queue closes and the view stays stopped: the old tab is about to close, and
+   * an edit made there now would be lost. Otherwise the view is released and the move ends.
+   *
+   * @param handOver Opens the new file with the content. Resolves with whether the new document took it over.
+   * @returns How it ended.
+   */
+  moveSource(handOver: (state: MovedViewState) => Promise<boolean>): Promise<SourceMoveOutcome> {
+    return this.runEntry<SourceMoveOutcome>(async (settle) => {
+      const output = await this.requestBodyOutput();
+      if (output.kind === 'unavailable') {
+        // The caller decides whether the new file can simply be opened, so the move is not ended here.
+        settle('nothingMounted');
+        await this.endRoundTrip(false, false);
+        return;
+      }
+      if (
+        output.kind === 'unresponsive'
+        || (this.historyPort !== undefined && !(await this.historyPort.prepareSaveEndpoint(output.text)))
+      ) {
+        this.sourceMoving = false;
+        settle('notHandedOver');
+        await this.endRoundTrip(false, false);
+        return;
+      }
+
+      if (await handOver({ text: output.text, lineEnding: this.state.lineEnding })) {
+        this.queue.close();
+        settle('handedOver');
+        return;
+      }
+      this.sourceMoving = false;
+      settle('notHandedOver');
+      await this.endRoundTrip(false, false);
+    }, 'notHandedOver');
   }
 
   /**
@@ -1206,7 +1289,11 @@ export class SaveCoordinator {
       return;
     }
     if (resolution.kind !== 'resolved') {
-      await this.reportResolutionFailure(resolution, 'reconciling the source change');
+      // Source reconciliation runs in the operation queue. A notification can stay open while a rename is waiting
+      // in that queue to hand over the document.
+      void this.reportResolutionFailure(resolution, 'reconciling the source change').catch((error: unknown) => {
+        this.host.reportInternalError(`Could not report a source change reconcile failure: ${String(error)}`);
+      });
       return;
     }
 
@@ -1230,6 +1317,8 @@ export class SaveCoordinator {
    * @returns The resolved source or one of the three failures.
    */
   private async resolveCurrentSource(trigger: SourceResolutionTrigger): Promise<SourceResolution> {
+    // Taken before reading, so that a rename beginning during the read counts as beginning after it.
+    const moveCount = this.sourceMoveCount;
     let snapshot: TextBufferSnapshot;
     try {
       snapshot = await this.host.readTextBuffer();
@@ -1255,6 +1344,7 @@ export class SaveCoordinator {
       return followed;
     }
 
+    this.resolvedSourceMoveCount = moveCount;
     return { kind: 'resolved', text: followed.text, lineEnding: this.updateLineEnding(followed.raw) };
   }
 
@@ -1725,6 +1815,10 @@ export class SaveCoordinator {
       this.host.reportInternalError(`Skipped writing ${targetUri} because the operation was cancelled`);
       return false;
     }
+    if (targetUri === this.documentUri && this.resolvedSourceMoveCount !== this.sourceMoveCount) {
+      this.host.reportInternalError(`Skipped writing ${targetUri} because the file began to move after it was read`);
+      return false;
+    }
 
     try {
       await this.host.writeFile(targetUri, restoreLineEndings(text, lineEnding));
@@ -2060,16 +2154,19 @@ export class SaveCoordinator {
       this.notifyDirtyTextBuffer(`Skipped ${during} because the text buffer has unsaved edits`);
       return;
     }
-    if (resolution.kind === 'unreadable') {
-      await this.host.reportUserError('syncFailed.message', `${resolution.cause} while ${during}`);
+    const detail = resolution.kind === 'unreadable'
+      ? resolution.cause
+      : 'The text buffer did not catch up with the last write in time';
+    const cause = `${detail} while ${during}`;
+    if (this.sourceMoving) {
+      // The buffer for the old URI may disappear or stop following the file while it moves.
+      this.host.reportInternalError(`${cause}, as the file is being moved`);
       return;
     }
-    if (resolution.kind === 'followTimeout') {
-      await this.host.reportUserError(
-        'bufferFollowTimeout.message',
-        `The text buffer did not catch up with the last write in time while ${during}`,
-      );
-    }
+    await this.host.reportUserError(
+      resolution.kind === 'unreadable' ? 'syncFailed.message' : 'bufferFollowTimeout.message',
+      cause,
+    );
   }
 
   /**

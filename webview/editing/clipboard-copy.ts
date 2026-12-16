@@ -37,9 +37,11 @@ export interface ClipboardCopyPorts {
    * for an ordinary deletion.
    *
    * @param range The range to delete.
+   * @param pureDelete Whether the delete is all the operation does. A cut passes `true`, so it deletes the same as
+   *   Backspace or Delete over the range.
    * @returns The target block after the deletion, or `undefined` if one could not be ensured.
    */
-  deleteRange(range: Range): Element | undefined;
+  deleteRange(range: Range, pureDelete: boolean): Element | undefined;
 
   /** Records one diagnostic line for maintainers. Not used to notify the user. */
   reportDiagnostic(detail: string): void;
@@ -144,7 +146,7 @@ export function handleCut(event: ClipboardEvent, root: Element, ports: Clipboard
     // that range deletion placed (collapsed to the start of the range) is not placed again.
     deleted = ports.runCommandEdit(CUT_EDIT_KIND, () => {
       const before = root.innerHTML;
-      ports.deleteRange(range);
+      ports.deleteRange(range, true);
       return root.innerHTML !== before;
     });
   } catch (error) {

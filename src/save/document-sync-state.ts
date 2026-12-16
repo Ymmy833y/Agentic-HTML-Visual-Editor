@@ -57,6 +57,26 @@ export class DocumentSyncState {
   }
 
   /**
+   * Takes over the sync state of the document whose source file moved to this document's source file.
+   *
+   * The move keeps the file's content, so what the source and the view last agreed on still holds for the new file.
+   * Does nothing once this state is initialized, for the same reason as {@link initialize}.
+   *
+   * @param source The sync state of the document the source file moved from.
+   */
+  adopt(source: DocumentSyncState): void {
+    if (this.base !== undefined) {
+      return;
+    }
+    this.updateMergeBase(() => {
+      this.base = source.base;
+      this.reconcile = source.reconcile;
+      this.retryBase = source.retryBase;
+      this.replacementBlocked = source.replacementBlocked;
+    });
+  }
+
+  /**
    * Subscribes to merge base changes.
    *
    * Called synchronously and only after the value has changed. Calling before the change would make the receiver

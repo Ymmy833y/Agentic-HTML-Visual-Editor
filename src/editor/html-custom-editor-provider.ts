@@ -28,7 +28,8 @@ import type { CopyAsHtmlPorts } from '../clipboard/copy-as-html';
 import type { ErrorReporter } from '../diagnostics/error-reporter';
 import type { ResolvedMessages } from '../i18n/message-resource-loader';
 import { SaveCoordinator } from '../save/save-coordinator';
-import type { SaveHost } from '../save/save-coordinator';
+import type { MovedViewState, SaveHost } from '../save/save-coordinator';
+import type { DocumentSyncState } from '../save/document-sync-state';
 import { createRelativeLinkHost } from '../link/relative-link-host';
 import { openRelativeLink } from '../link/relative-link-opener';
 import { createNonce } from '../security/nonce';
@@ -40,7 +41,7 @@ import type { WebviewInspectionRecorder } from '../testing/webview-inspection';
 import { EditTransactionBridge } from '../history/edit-transaction-bridge';
 import { EditHistoryCoordinator } from '../history/edit-history-coordinator';
 import { delegateSaveForSession } from '../history/history-commands';
-import type { HistoryEntryRecord, HistoryHost } from '../history/edit-history-coordinator';
+import type { HistoryEntryRecord, HistoryHandover, HistoryHost } from '../history/edit-history-coordinator';
 import { HISTORY_EVENTS_ENABLED } from '../history/history-availability';
 import { BackupCoordinator } from '../backup/backup-coordinator';
 import type { BackupUserAction } from '../backup/backup-coordinator';
@@ -52,7 +53,12 @@ import { BackupDiscarder } from '../backup/backup-discarder';
 import { RestoreRecordStore } from '../backup/restore-record-store';
 import { loadRestoreCandidate } from '../backup/restore-candidate';
 import { RestoreCoordinator } from '../backup/restore-coordinator';
-import type { RestoreBasis, RestoreHost } from '../backup/restore-coordinator';
+import type {
+  RestoreBasis,
+  RestoreHost,
+  SourceHandover,
+  SourceHandoverOutcome,
+} from '../backup/restore-coordinator';
 import type {
   BackupInspection,
   BackupTestAccess,
@@ -70,8 +76,16 @@ import { handleViewMessage } from './view-message-handler';
 import { SidebarLayoutStore } from './sidebar-layout-store';
 import { CommentPopupWidthStore } from './comment-popup-width-store';
 import { buildWebviewContent } from './webview-content';
-import { HTML_EDITOR_ENTRY_VIEW_TYPE, HTML_EDITOR_VIEW_TYPE, isEditorResource, resolveEditorSource } from './editor-resource';
+import {
+  HTML_EDITOR_ENTRY_VIEW_TYPE,
+  HTML_EDITOR_VIEW_TYPE,
+  createEditorResource,
+  isEditorResource,
+  resolveEditorSource,
+} from './editor-resource';
 import { HtmlEditorEntryProvider } from './html-editor-entry-provider';
+import { resolveMovedSource, waitForHandover } from './source-move';
+import type { SourceMove } from './source-move';
 
 export { HTML_EDITOR_VIEW_TYPE } from './editor-resource';
 
@@ -110,6 +124,10 @@ const CLOSE_WITHOUT_SAVING_TIMEOUT_MS = 2000;
 
 const RECOVERY_REOPEN_POLL_MS = 50;
 
+// The upper limit for waiting on the new tab of a renamed file to take the old tab's content. Keeps the old tab from
+// staying stopped because of a view that never asks for its document.
+const SOURCE_MOVE_HANDOVER_TIMEOUT_MS = 10000;
+
 // TextEncoder is global in both extension hosts, but this layer has no DOM types. Declare only the
 // part used here because node:util cannot be resolved in the web extension host.
 declare const TextEncoder: { new (): { encode(input: string): Uint8Array } };
@@ -147,6 +165,17 @@ interface PendingInitialization {
   /** The new document assigned the identifier. Only a different object with the same URI as the old document is accepted. */
   newDocument: HtmlCustomDocument | undefined;
   readonly resolve: (shown: boolean) => void;
+}
+
+/** What the document of a renamed file hands over, waiting for the document that opens the new file. */
+interface PendingHandover {
+  readonly state: MovedViewState;
+  readonly history: HistoryHandover;
+  /** The old document's sync state. The move keeps the file's content, so it holds for the new file as well. */
+  readonly syncState: DocumentSyncState;
+  readonly settle: (outcome: SourceHandoverOutcome) => void;
+  /** Tells the old document that the new document has taken the handover. */
+  readonly markTaken: () => void;
 }
 
 /**
@@ -210,6 +239,21 @@ export class HtmlCustomEditorProvider implements vscode.CustomEditorProvider<Htm
   // Documents whose skeleton is being written. A second press while the first is running would find the source no
   // longer blank and report a failure for a write that is about to succeed.
   private readonly writingSkeletonDocuments = new WeakSet<HtmlCustomDocument>();
+
+  // Handovers from the documents of renamed files, by the canonical form of the new source URI.
+  private readonly pendingHandovers = new Map<string, PendingHandover>();
+
+  // Documents of renamed files whose content is being handed over or was handed over to the new file's tab. Their tab
+  // is about to close, and a write to their source would create the old file again.
+  private readonly movedAwayDocuments = new WeakSet<HtmlCustomDocument>();
+
+  // Documents of renamed files being closed after the new file's tab took over their content. Saves to these only
+  // serve to clear the dirty indicator.
+  private readonly closingMovedDocuments = new WeakSet<HtmlCustomDocument>();
+
+  // Documents of new files placing VS Code's save point in the history they took over, with whether the save reached
+  // them. Only this save succeeds without writing to the file.
+  private readonly placingSavePoints = new Map<HtmlCustomDocument, boolean>();
 
   private nextTestControlId = 1;
 
@@ -329,7 +373,12 @@ export class HtmlCustomEditorProvider implements vscode.CustomEditorProvider<Htm
     // startup, so there is no reason to delay completing the registration.
     void provider.backupDiscarder.retryPendingDeletions();
 
-    return vscode.Disposable.from(registration, entryRegistration, recoverCommand);
+    // VS Code reports both sides of a rename it carries out: the explorer, folders, and workspace edits. A rename made
+    // outside VS Code reaches the file watchers only, and the text editor does not follow it either.
+    const willRename = vscode.workspace.onWillRenameFiles((event) => provider.receiveSourceMoveStart(event.files));
+    const didRename = vscode.workspace.onDidRenameFiles((event) => provider.followSourceMoves(event.files));
+
+    return vscode.Disposable.from(registration, entryRegistration, recoverCommand, willRename, didRename);
   }
 
   private prepareInitialReconcileForTest(documentUri: string): InitialReconcileTestGate | undefined {
@@ -841,6 +890,7 @@ export class HtmlCustomEditorProvider implements vscode.CustomEditorProvider<Htm
         }
         this.renderWebview(webview);
       },
+      takeHandover: () => this.takeHandover(document),
       notifyFailure: async (location, cause) => {
         // The backup location is unknown only when the latest protection reference itself could not be read. Switch
         // to a message that does not mention the location, so that an empty placeholder never shows as "storage ()".
@@ -1119,6 +1169,346 @@ export class HtmlCustomEditorProvider implements vscode.CustomEditorProvider<Htm
     this.errorReporter.reportInternalError(
       `Discarded an initialization result with nothing waiting for it: ${document.sourceUri.toString()}`,
     );
+  }
+
+  /**
+   * Receives that VS Code is about to rename files, and marks the open documents whose source file moves.
+   *
+   * The file watchers can report the old file gone before the rename is reported done, and the read that follows would
+   * tell the user that the file cannot be read.
+   *
+   * @param moves The renames VS Code is about to carry out.
+   */
+  private receiveSourceMoveStart(moves: readonly SourceMove[]): void {
+    for (const document of this.liveDocuments.values()) {
+      if (resolveMovedSource(document.sourceUri, moves) !== undefined) {
+        this.findSessionOf(document)?.saveCoordinator?.beginSourceMove();
+      }
+    }
+  }
+
+  /**
+   * Follows the renames VS Code carried out for every open document whose source file moved.
+   *
+   * @param moves The renames VS Code carried out.
+   */
+  private followSourceMoves(moves: readonly SourceMove[]): void {
+    // Copied first: following opens new documents, which join the live documents.
+    for (const document of [...this.liveDocuments.values()]) {
+      const newSourceUri = resolveMovedSource(document.sourceUri, moves);
+      if (newSourceUri !== undefined) {
+        void this.followSourceMove(document, newSourceUri);
+      }
+    }
+  }
+
+  /**
+   * Opens the moved file in the same group with what the old tab held, then closes the old tab.
+   *
+   * VS Code moves a tab along with a renamed file only when the tab's URI matches the file including the query, and
+   * this editor's tabs carry the query of their editor resource. Opening the new file is the only way to follow, so the
+   * old tab closes only once the new tab holds its content and history.
+   *
+   * @param oldDocument The document whose source file moved.
+   * @param newSourceUri Where the source file is now.
+   */
+  private async followSourceMove(oldDocument: HtmlCustomDocument, newSourceUri: vscode.Uri): Promise<void> {
+    const oldKey = oldDocument.sourceUri.toString();
+    const newKey = newSourceUri.toString();
+    const session = this.findSessionOf(oldDocument);
+    const coordinator = session?.saveCoordinator;
+    const historyCoordinator = session?.editHistoryCoordinator;
+    if (session === undefined || coordinator === undefined || historyCoordinator === undefined) {
+      this.errorReporter.reportInternalError(`Did not follow the move of ${oldKey} because it has no session`);
+      return;
+    }
+
+    let blocker: string | undefined;
+    if (historyCoordinator.isProtected()) {
+      blocker = 'the document is protected';
+    } else if (!this.ownersOf(oldDocument).restore.isComplete()) {
+      blocker = 'the restore has not settled';
+    } else if (this.sessionRegistry.findSession(newKey) !== undefined || this.pendingHandovers.has(newKey)) {
+      blocker = 'the new file is open in the visual editor already';
+    }
+    if (blocker !== undefined) {
+      this.notifySourceMoveNotFollowed(oldDocument, `Did not follow the move of ${oldKey} to ${newKey}: ${blocker}`);
+      return;
+    }
+
+    const viewColumn = findTargetTab(oldDocument.sourceUri, 'wysiwyg')?.group.viewColumn ?? session.panel.viewColumn;
+    this.movedAwayDocuments.add(oldDocument);
+    let handoverOutcome: SourceHandoverOutcome | undefined;
+    const outcome = await coordinator.moveSource(async (state) => {
+      // Read after the move's flush, so that the last edit unit is among the entries.
+      const history = historyCoordinator.readHandover();
+      if (history === undefined) {
+        this.errorReporter.reportInternalError(`Could not read the history to carry from ${oldKey}`);
+        return false;
+      }
+      handoverOutcome = await this.openWithHandover(newSourceUri, viewColumn, {
+        state,
+        history,
+        syncState: oldDocument.syncState,
+      });
+      return handoverOutcome === 'connected';
+    });
+
+    if (outcome === 'handedOver') {
+      await this.closeMovedDocument(oldDocument);
+      return;
+    }
+    if (
+      outcome === 'nothingMounted'
+      && this.holdsNothingToHandOver(oldDocument, historyCoordinator)
+      && await this.openMovedFile(newSourceUri, viewColumn)
+    ) {
+      // A view that shows no document has nothing to carry, so the new file is simply opened.
+      await this.closeMovedDocument(oldDocument);
+      return;
+    }
+    this.movedAwayDocuments.delete(oldDocument);
+    if (handoverOutcome === 'notShown') {
+      // The new tab shows nothing that was handed over and holds no edits, so it closes without asking.
+      this.sessionRegistry.findSession(newKey)?.panel.dispose();
+    }
+    this.notifySourceMoveNotFollowed(
+      oldDocument,
+      `Did not follow the move of ${oldKey} to ${newKey}: ${outcome} (${handoverOutcome ?? 'not opened'})`,
+    );
+  }
+
+  /**
+   * Opens the moved file with a handover waiting for its document, and waits until the handover settles.
+   *
+   * @param newSourceUri Where the source file is now.
+   * @param viewColumn The group of the old tab.
+   * @param carried What the old document hands over.
+   * @returns How the handover ended. A handover nobody took in time ends as not shown.
+   */
+  private async openWithHandover(
+    newSourceUri: vscode.Uri,
+    viewColumn: vscode.ViewColumn | undefined,
+    carried: Omit<PendingHandover, 'settle' | 'markTaken'>,
+  ): Promise<SourceHandoverOutcome> {
+    const key = newSourceUri.toString();
+    let settle = (_outcome: SourceHandoverOutcome): void => undefined;
+    const settled = new Promise<SourceHandoverOutcome>((resolve) => {
+      settle = resolve;
+    });
+    let markTaken = (): void => undefined;
+    const taken = new Promise<void>((resolve) => {
+      markTaken = resolve;
+    });
+    const pending: PendingHandover = { ...carried, settle, markTaken };
+    // Registered before opening. The new view can ask for its initialization before the open returns.
+    this.pendingHandovers.set(key, pending);
+    try {
+      if (!(await this.openMovedFile(newSourceUri, viewColumn))) {
+        return 'notShown';
+      }
+      return await waitForHandover(taken, settled, SOURCE_MOVE_HANDOVER_TIMEOUT_MS);
+    } finally {
+      // A handover nobody took must not go to a document opened later.
+      if (this.pendingHandovers.get(key) === pending) {
+        this.pendingHandovers.delete(key);
+      }
+    }
+  }
+
+  /**
+   * Opens the moved file in the visual editor, in the group of the old tab.
+   *
+   * The new tab comes to the front of that group, while the focus stays where the user renamed the file.
+   *
+   * @param newSourceUri Where the source file is now.
+   * @param viewColumn The group of the old tab.
+   * @returns Whether it opened.
+   */
+  private async openMovedFile(newSourceUri: vscode.Uri, viewColumn: vscode.ViewColumn | undefined): Promise<boolean> {
+    try {
+      await vscode.commands.executeCommand('vscode.openWith', createEditorResource(newSourceUri), HTML_EDITOR_VIEW_TYPE, {
+        viewColumn,
+        preserveFocus: true,
+        preview: false,
+      });
+      return true;
+    } catch (error) {
+      this.errorReporter.reportInternalError(`Could not open the moved file ${newSourceUri.toString()}: ${String(error)}`);
+      return false;
+    }
+  }
+
+  /**
+   * Decides whether a document whose view shows nothing has nothing to hand over either.
+   *
+   * @param document The document whose source file moved.
+   * @param historyCoordinator The document's edit history coordinator.
+   */
+  private holdsNothingToHandOver(document: HtmlCustomDocument, historyCoordinator: EditHistoryCoordinator): boolean {
+    const history = historyCoordinator.readHandover();
+    return document.lastKnownContent === undefined
+      && history !== undefined
+      && history.entries.length === 0
+      && history.savedCount === 0;
+  }
+
+  /**
+   * Takes the handover waiting for a document that opens a renamed file.
+   *
+   * @param document The document asking.
+   * @returns The handover, or `undefined` when none waits for this document's source file.
+   */
+  private takeHandover(document: HtmlCustomDocument): SourceHandover | undefined {
+    const key = document.sourceUri.toString();
+    const pending = this.pendingHandovers.get(key);
+    if (pending === undefined) {
+      return undefined;
+    }
+    this.pendingHandovers.delete(key);
+    pending.markTaken();
+    return {
+      text: pending.state.text,
+      connect: () => this.connectHandover(document, pending),
+      settle: pending.settle,
+    };
+  }
+
+  /**
+   * Attaches what the document of the renamed file carried to the document that opens the new file.
+   *
+   * Called once the view shows the carried full text. The values are set in the order a restore sets them: the retained
+   * copy before the history, so that the content to bring back exists when the dirty mark appears.
+   *
+   * @param document The document that opens the new file.
+   * @param handover What the old document carried.
+   * @returns Whether everything was attached.
+   */
+  private async connectHandover(document: HtmlCustomDocument, handover: PendingHandover): Promise<boolean> {
+    const session = this.findSessionOf(document);
+    const historyCoordinator = session?.editHistoryCoordinator;
+    const syncBase = handover.syncState.syncBase;
+    if (session === undefined || historyCoordinator === undefined || syncBase === undefined) {
+      this.errorReporter.reportInternalError(
+        `Could not attach the carried content because the document has no usable history owner: ${document.sourceUri.toString()}`,
+      );
+      return false;
+    }
+
+    document.lineEnding = handover.state.lineEnding;
+    document.syncState.adopt(handover.syncState);
+    document.retainUnsavedContent(handover.state.text);
+    if (!(await historyCoordinator.adoptHandover(
+      handover.history,
+      syncBase,
+      handover.state.text,
+      () => this.placeCarriedSavePoint(document),
+    ))) {
+      return false;
+    }
+
+    // The file may have changed between the move and now, unnoticed by the new watchers, so reconcile once as after
+    // an initial read.
+    session.saveCoordinator?.receiveSourceChangeNotice('initialReconcile');
+    return true;
+  }
+
+  /**
+   * Makes VS Code take its save point at the current point of the carried history, with a save that writes nothing.
+   *
+   * A save named by URI goes to a text editor of the same file whenever one is open, and would write that editor's
+   * edits. With one open, the new tab is brought forward with focus and the save command runs on it once it is the
+   * active editor, as when the view is saved after the text editor.
+   *
+   * @param document The document that opens the new file.
+   * @returns Whether the save reached the document.
+   */
+  private async placeCarriedSavePoint(document: HtmlCustomDocument): Promise<boolean> {
+    const key = document.sourceUri.toString();
+    this.placingSavePoints.set(document, false);
+    try {
+      if (findTargetTab(document.sourceUri, 'text') === undefined) {
+        await vscode.workspace.save(document.uri);
+        return this.placingSavePoints.get(document) === true;
+      }
+      const session = this.findSessionOf(document);
+      if (session === undefined) {
+        return false;
+      }
+      await vscode.commands.executeCommand('vscode.openWith', document.uri, HTML_EDITOR_VIEW_TYPE, {
+        viewColumn: session.panel.viewColumn,
+        preview: false,
+      });
+      const active = await pollUntil(() => {
+        const tab = findTargetTab(document.sourceUri, 'wysiwyg');
+        return tab !== undefined && tab.isActive && tab.group.isActive;
+      }, CLOSE_WITHOUT_SAVING_TIMEOUT_MS);
+      if (!active) {
+        this.errorReporter.reportInternalError(`Did not place the save point because the tab did not become active: ${key}`);
+        return false;
+      }
+      await vscode.commands.executeCommand('workbench.action.files.save');
+      return this.placingSavePoints.get(document) === true;
+    } catch (error) {
+      this.errorReporter.reportInternalError(`Could not place the save point of the carried history ${key}: ${String(error)}`);
+      return false;
+    } finally {
+      this.placingSavePoints.delete(document);
+    }
+  }
+
+  /**
+   * Closes the tab of a renamed file without the save prompt, once the new file's tab holds its content.
+   *
+   * VS Code keeps a dirty document open after its panel is disposed, so a save that writes nothing clears the dirty
+   * state first, as recovery does. That save is named by URI and would go to a text editor of the old file, so while one
+   * is open the tab is left for the user to close; its saves then write nothing and Don't Save closes it.
+   *
+   * @param oldDocument The document whose source file moved.
+   */
+  private async closeMovedDocument(oldDocument: HtmlCustomDocument): Promise<void> {
+    const key = oldDocument.sourceUri.toString();
+    const session = this.findSessionOf(oldDocument);
+    if (session === undefined) {
+      return;
+    }
+    if (findTargetTab(oldDocument.sourceUri, 'text') !== undefined) {
+      this.errorReporter.reportInternalError(`Left the tab of the moved file open because a text editor of it is open: ${key}`);
+      return;
+    }
+
+    this.closingMovedDocuments.add(oldDocument);
+    try {
+      if ((await vscode.workspace.save(oldDocument.uri)) === undefined) {
+        this.errorReporter.reportInternalError(`Could not clear the dirty state of the tab of the moved file: ${key}`);
+        return;
+      }
+    } catch (error) {
+      this.errorReporter.reportInternalError(`Could not clear the dirty state of the tab of the moved file ${key}: ${String(error)}`);
+      return;
+    } finally {
+      this.closingMovedDocuments.delete(oldDocument);
+    }
+    // The new file's tab holds what these backups held, and VS Code backs that tab up on its own.
+    await this.discardAdoptedBackups(oldDocument);
+    session.panel.dispose();
+  }
+
+  /**
+   * Leaves the tab of a renamed file as it was and tells the user how to keep the edits.
+   *
+   * @param document The document whose source file moved.
+   * @param cause One line for the diagnostic log.
+   */
+  private notifySourceMoveNotFollowed(document: HtmlCustomDocument, cause: string): void {
+    this.findSessionOf(document)?.saveCoordinator?.endSourceMove();
+    void this.errorReporter
+      .reportUserAction('sourceMove.notFollowed.message', ['recovery.saveAs'], cause)
+      .then((selected) => {
+        if (selected !== undefined) {
+          this.runBackupUserAction(document, selected);
+        }
+      });
   }
 
   /**
@@ -1795,6 +2185,23 @@ export class HtmlCustomEditorProvider implements vscode.CustomEditorProvider<Htm
       // without writing.
       return;
     }
+    if (this.closingMovedDocuments.has(document)) {
+      // The tab of the moved file took over this content, and this tab is about to close. Return success solely to
+      // clear the dirty indicator.
+      return;
+    }
+    if (this.placingSavePoints.has(document)) {
+      // This save makes VS Code take its save point inside the history carried from the renamed file, where the file
+      // already holds what was saved, so succeed without writing.
+      this.placingSavePoints.set(document, true);
+      return;
+    }
+    if (this.movedAwayDocuments.has(document)) {
+      // The content went to the tab of the moved file. Writing here would create the old file again, and VS Code shows
+      // nothing for a cancellation.
+      this.errorReporter.reportInternalError(`Did not save the tab of a moved file: ${document.sourceUri.toString()}`);
+      throw new vscode.CancellationError();
+    }
 
     if (!(await this.ownersOf(document).restore.waitForSaveGate())) {
       // Writing before the restore settles could put backup content the user has not been shown into the file.
@@ -1852,6 +2259,12 @@ export class HtmlCustomEditorProvider implements vscode.CustomEditorProvider<Htm
     cancellation: vscode.CancellationToken,
   ): Promise<void> {
     this.saveEntryRecorder.record('revert', document.sourceUri.toString());
+
+    if (this.movedAwayDocuments.has(document)) {
+      // The content went to the tab of the moved file, and the old file is gone. Doing nothing lets Don't Save close a
+      // tab that could not be closed for the user.
+      return;
+    }
 
     const owners = this.ownersOf(document);
     if (!owners.restore.isComplete()) {

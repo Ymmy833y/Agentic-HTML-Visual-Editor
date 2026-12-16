@@ -205,6 +205,116 @@ export function findItemLine(node: Node, root: Element, backwardDelete: boolean)
 }
 
 /**
+ * Returns the item line that holds a position.
+ *
+ * Unlike the search by node, a position right in the item is told apart by its offset. A range over list levels and
+ * the selected items both look at the ends of a range, which can sit right in the item before or after its block
+ * children.
+ *
+ * @param container The node of the position.
+ * @param offset The offset of the position.
+ * @param root The editor root.
+ * @param backwardDelete Whether to read the line as backward delete does, also taking a first child that is a
+ *   heading, `div` or blockquote with inline-only children as the line.
+ * @returns The item line, or `undefined` when the position is not on one. A position right in the item is on the line
+ *   only up to the end of the line; after it come the block children.
+ */
+export function findItemLineAt(
+  container: Node,
+  offset: number,
+  root: Element,
+  backwardDelete = false,
+): ItemLine | undefined {
+  const line = findItemLine(container, root, backwardDelete);
+  if (line === undefined || container !== line.item) {
+    return line;
+  }
+  const limit = line.block ?? findFirstBlockChild(line.item);
+  if (limit === undefined) {
+    return line;
+  }
+  const end = [...line.item.childNodes].indexOf(limit) + (line.block === undefined ? 0 : 1);
+  return offset <= end ? line : undefined;
+}
+
+/**
+ * Returns the outermost list of the list tree an item is in: the list reached by going up through the items and lists
+ * the item is in.
+ *
+ * A range over list levels and the selected items are both bounded by this tree, so a range that goes on into another
+ * list leaves that list alone.
+ *
+ * @param item The item.
+ * @returns The outermost list, or `undefined` when the item is not in a list.
+ */
+export function findListTreeRoot(item: Element): Element | undefined {
+  let list: Element | null = item.parentElement;
+  while (list !== null && readListKind(list) !== undefined) {
+    const parent: Element | null = list.parentElement;
+    if (parent === null) {
+      return list;
+    }
+    if (readListKind(parent) !== undefined) {
+      list = parent;
+    } else if (isListItem(parent)) {
+      list = parent.parentElement;
+    } else {
+      return list;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Returns the item that holds an item one level up.
+ *
+ * @param item The item.
+ * @returns The item its list is in, or `undefined` for an item of the outermost list.
+ */
+export function findParentItem(item: Element): Element | undefined {
+  for (let element = item.parentElement; element !== null && readListKind(element) !== undefined; element = element.parentElement) {
+    const parent = element.parentElement;
+    if (parent !== null && isListItem(parent)) {
+      return parent;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Returns an item and the items it is in.
+ *
+ * A range over list levels and pasting items into the middle of a line both place items by level, so both read the
+ * levels from this one path.
+ *
+ * @param item The item.
+ * @returns The items, outermost first, ending with the item itself: the item of level n is at index n - 1.
+ */
+export function collectItemPath(item: Element): Element[] {
+  const path: Element[] = [];
+  for (let current: Element | undefined = item; current !== undefined; current = findParentItem(current)) {
+    path.unshift(current);
+  }
+  return path;
+}
+
+/**
+ * Returns the items after an item in its list.
+ *
+ * @param item The item.
+ * @returns The following items, in document order.
+ */
+export function collectFollowingItems(item: Element): Element[] {
+  const items: Element[] = [];
+  for (let node = item.nextElementSibling; node !== null; node = node.nextElementSibling) {
+    if (node.localName === 'li') {
+      items.push(node);
+    }
+  }
+  return items;
+}
+
+/**
  * Determines whether the caret is at the start of an item line.
  *
  * Uses the same function as the check for the edge of a block, so the line drawn here matches that of the
@@ -273,7 +383,7 @@ export function isItemLineParagraph(element: Element): boolean {
 }
 
 /**
- * Determines whether an item is an empty item (one that gets outdented).
+ * Determines whether an item is an empty item.
  *
  * Only an item with no block children that passes the empty-block check (whitespace and at most one `br`) is
  * empty. Block children are elements other than `br`, so the empty-block check already excludes them.
@@ -289,7 +399,8 @@ export function isEmptyItem(item: Element): boolean {
  * Determines whether an item is a blank item.
  *
  * An item whose line paragraph is empty looks like the same single line as an empty item. The items removed
- * after an insertion and the items outdented by Enter are aligned by this decision.
+ * after an insertion and the items outdented by Enter in their trailing empty paragraph are aligned by this
+ * decision.
  *
  * @param item The item.
  * @returns `true` for an empty item, or when the line paragraph holds only a placeholder and the item has no

@@ -68,9 +68,9 @@ Do not rely on these attributes, and do not expect the editor to clean them out 
 
 ## Formatting on save
 
-The editor changes only the lines that were edited, apart from the encoding declaration described below. A line that was not edited is written back exactly as it is on disk: its whitespace, its indentation, the quotes around attribute values, the letter case of tag names, and the spelling of void elements all stay. The editor never reformats the whole document.
+The editor changes only the lines that were edited, apart from the encoding declaration and the byte order mark described below. A line that was not edited is written back exactly as it is on disk: its whitespace, its indentation, the quotes around attribute values, the letter case of tag names, and the spelling of void elements all stay. The editor never reformats the whole document.
 
-The file is always written as UTF-8. If the `<head>` declares another encoding, in `<meta charset>` or in a `Content-Type` `<meta http-equiv>`, the editor replaces only the encoding name with `utf-8`. Declare `utf-8` yourself, as the skeleton does, so that this line never changes.
+The file is always written as UTF-8. A byte order mark at the start of the file is dropped, so the first line of such a file changes even if you did not edit it. If the `<head>` declares another encoding, in `<meta charset>` or in a `Content-Type` `<meta http-equiv>`, the editor replaces only the encoding name with `utf-8`. Declare `utf-8` yourself, as the skeleton does, so that this line never changes.
 
 The unit is the line. When one element on a line is edited, the whole line is written anew, and the other elements on that line get the editor's spelling too.
 

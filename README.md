@@ -3,7 +3,7 @@
 <img src="assets/readme/banner.png" alt="Agentic HTML Visual Editor: a WYSIWYG bridge between AI agents and humans" width="100%" />
 
 <p>
-  <a href="https://marketplace.visualstudio.com/items?itemName=YuyaMiyamoto.agentic-html-visual-editor"><img src="https://img.shields.io/badge/VS%20Marketplace-v1.2.0-F59E0B?style=for-the-badge" alt="VS Marketplace version" /></a>
+  <a href="https://marketplace.visualstudio.com/items?itemName=YuyaMiyamoto.agentic-html-visual-editor"><img src="https://img.shields.io/badge/VS%20Marketplace-v1.2.1-F59E0B?style=for-the-badge" alt="VS Marketplace version" /></a>
   <img src="https://img.shields.io/badge/VS%20Code-1.90%2B-F59E0B?style=for-the-badge&logo=visualstudiocode&logoColor=white" alt="VS Code 1.90 or later" />
   <a href="https://github.com/Ymmy833y/Agentic-HTML-Visual-Editor/blob/HEAD/LICENSE"><img src="https://img.shields.io/badge/license-MIT-F97316?style=for-the-badge" alt="MIT License" /></a>
 </p>
@@ -80,7 +80,7 @@ To open `.html` files in the view by default, run **Reopen Editor With…** and 
 
 For a new, empty file, choose **Create HTML Skeleton and Open** in the view to write the basic HTML structure and start editing.
 
-To hand the document to VS Code's chat, click **Add File to Chat** in the editor title bar. It appears in VS Code 1.96 or later while chat is enabled. The chat reads the file on disk, so save first if it should see your latest edits.
+To hand the document to VS Code's chat, click **Add File to Chat** in the editor title bar. It appears in VS Code 1.96 or later while chat is enabled. The chat reads the file on disk, so when the view has unsaved edits, it first asks whether to save them.
 
 ## 🤖 Agent Skill
 
@@ -123,7 +123,7 @@ When an agent only answers your comments, the skill has it read the threads that
 - With only a caret, toggle bold, italic, strikethrough, or inline code for the next text you type. **Clear Formatting** removes inline formatting from a selection and block styles when all of the block's text is selected; links remain.
 - Convert between headings 1–6, paragraphs, and blockquotes from the block type menu. A separate toolbar button toggles code blocks.
 - Blockquotes and alerts can contain headings, paragraphs, lists, and code blocks. `Backspace` at the start of the first text block moves it out of the quote.
-- Type Markdown-style triggers at the start of a block, such as `## ` for a heading or `- ` for a list. See [Keyboard Shortcuts](#-keyboard-shortcuts).
+- Type Markdown-style triggers at the start of a block or a table cell, such as `## ` for a heading or `- ` for a list. See [Keyboard Shortcuts](#-keyboard-shortcuts).
 - Press `Enter` on the empty last line of a code block to leave it and continue in a new paragraph.
 - In a code block, `Tab` inserts four spaces at the caret or indents selected lines; `Shift+Tab` removes one level of indentation.
 - A bundled stylesheet gives plain HTML a modern look, and `style` attributes written in the file take precedence over it.
@@ -131,7 +131,7 @@ When an agent only answers your comments, the skill has it read the threads that
 ### ✅ Lists
 
 - Create bulleted and numbered lists, switch between them, or turn them back into paragraphs.
-- `Tab` nests an item under the previous one, and `Shift+Tab` moves it back out; at the top level it becomes a paragraph. `Enter` on an empty item leaves the list.
+- `Tab` nests an item under the previous one, and `Shift+Tab` moves it back out; at the top level it becomes a paragraph. `Enter` on an empty item moves it one level out, and at the top level leaves the list.
 - Converting a selection changes every block it holds, and leaves tables, code blocks, and other structures it only spans where they are.
 - A conversion next to a list of the same type joins that list and continues its numbering.
 
@@ -229,7 +229,7 @@ When an agent only answers your comments, the skill has it read the threads that
 ### 📋 Clipboard
 
 - Copy and cut write clean HTML without comment metadata; only the annotated text remains.
-- Pasting from Office, Google Docs, or a browser drops their markers and computed styles, and keeps only the styles that carry meaning: text and background colors, alignment, and table and image sizes. `Ctrl+Shift+V` pastes plain text.
+- Pasting from Office, Google Docs, or a browser drops the HTML comments, Word list bullets and numbers, Office `lang` attributes, and wrapper elements that those apps add. It also drops every `class` (except the ones that mark a Mermaid diagram) and every style except the ones that carry meaning: text and background colors, alignment, and table and image sizes. Forbidden tags such as `script` and `iframe`, event-handler attributes, and unsafe URLs are removed too. Other attributes, such as `dir`, `role`, and `aria-level`, stay. `Ctrl+Shift+V` pastes plain text.
 - **Copy as HTML** copies the selection, or the whole body when nothing is selected.
 - Hover a code block to show its copy button, which copies the code as plain text.
 
@@ -247,6 +247,7 @@ When an agent only answers your comments, the skill has it read the threads that
 - Undo and redo cross save points and put the caret back where the change was.
 - Visual undo, redo, and **Revert File** remain available while a text editor tab has unsaved changes; that tab's edits stay intact.
 - Unsaved edits backed up by VS Code can be restored after a window reload or restart.
+- Renaming or moving the file, or a folder that holds it, while it is open in the view moves the tab to the new path, with the unsaved edits and the undo history.
 
 ### 📄 PDF Export
 
@@ -300,8 +301,8 @@ Typing these at the start of a block formats it:
 | `1.`, then a space | Numbered list |
 | `>`, then a space | Blockquote |
 | `>note`, `>tip`, `>important`, `>warning`, or `>caution`, then a space | Alert |
-| Three backticks, then `Enter` | Code block (inside a quote, the line becomes a code block in the quote) |
-| `---`, then `Enter` | Horizontal rule |
+| Three backticks, then `Enter` or `Shift+Enter` | Code block (inside a quote, the line becomes a code block in the quote) |
+| `---`, then `Enter` or `Shift+Enter` | Horizontal rule |
 
 ## 💻 Requirements
 
