@@ -31,6 +31,24 @@ describe('how paragraph insertion is taken over', () => {
     expect(readListEnter(root, createRange(item, 0, item, 0))).toEqual({ kind: 'outdent' });
   });
 
+  it('returns outdent on the empty line of an item with a nested list, whether the line is its own content or a paragraph', () => {
+    const root = createRoot('<ul><li id="own"><br>\n<ul><li>a</li></ul></li><li><p id="line"><br></p><ul><li>b</li></ul></li></ul>');
+    const own = readElement(root, '#own');
+    const line = readElement(root, '#line');
+
+    expect([
+      readListEnter(root, createRange(own, 0, own, 0)),
+      readListEnter(root, createRange(line, 0, line, 0)),
+    ]).toEqual([{ kind: 'outdent' }, { kind: 'outdent' }]);
+  });
+
+  it('returns split at the end of a line with text in an item with a nested list', () => {
+    const root = createRoot('<ul><li>ab<ul><li>cd</li></ul></li></ul>');
+    const item = readElement(root, 'li');
+
+    expect(readListEnter(root, createCaret(root, 'li', 2))).toEqual({ kind: 'split', line: { item, block: undefined } });
+  });
+
   it('in a trailing empty paragraph, returns exit when the item has content besides the paragraph, and outdent otherwise', () => {
     const root = createRoot('<ul><li>a<ul><li>b</li></ul><p id="exit"><br></p></li><li><p id="out"><br></p></li></ul>');
     const exit = readElement(root, '#exit');

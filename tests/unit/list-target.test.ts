@@ -4,8 +4,7 @@ import { collectTargetBlocks } from '../../webview/editing/block-collect';
 import { LIST_KIND } from '../../webview/editing/list-structure';
 import {
   collectCreationBlocks,
-  collectListsToSwitch,
-  collectTargetItems,
+  collectSelectedItems,
   decideListRewrite,
   isListableBlock,
   readListKindAt,
@@ -64,7 +63,7 @@ describe('deciding the mode and targets', () => {
     const root = createRoot('<ul><li>a</li><li>b</li></ul>');
 
     expect(decide(root, { kind: 'toggleList', to: LIST_KIND.bullet }, createCaret(root, 'li', 0)))
-      .toEqual({ mode: 'unwrap', items: [readElement(root, 'li')] });
+      .toEqual({ mode: 'unwrap', groups: [[readElement(root, 'li')]] });
   });
 
   it('a toggle switches the kind of the owning item\'s list when it differs from the target kind', () => {
@@ -87,6 +86,35 @@ describe('deciding the mode and targets', () => {
     ]);
   });
 
+  it('a toggle creates from a block of the owning item that is not its line', () => {
+    const root = createRoot('<ul><li>a<p>b</p></li></ul>');
+
+    expect(decide(root, { kind: 'toggleList', to: LIST_KIND.bullet }, createCaret(root, 'p', 0)))
+      .toEqual({ mode: 'create', blocks: [readElement(root, 'p')], to: LIST_KIND.bullet });
+  });
+
+  it('a toggle acts on the item from a heading, div or blockquote that is its first child, as from its line', () => {
+    const roots = ['h2', 'div', 'blockquote'].map((name) => createRoot(`<ul><li><${name}>a</${name}></li></ul>`));
+    const toggle: ListOperation = { kind: 'toggleList', to: LIST_KIND.bullet };
+
+    expect(roots.map((root) => decide(root, toggle, createCaret(root, 'li > *', 1))))
+      .toEqual(roots.map((root) => ({ mode: 'unwrap', groups: [[readElement(root, 'li')]] })));
+  });
+
+  it('a toggle unwraps every selected item, deepest group first, when all their lists have the target kind', () => {
+    const root = createRoot('<ul><li id="a">a<ul><li id="b">b</li></ul></li><li id="c">c</li></ul>');
+
+    expect(decide(root, { kind: 'toggleList', to: LIST_KIND.bullet }, createSpan(root, ['#a', 0], ['#c', 1])))
+      .toEqual({ mode: 'unwrap', groups: [[readElement(root, '#b')], [readElement(root, '#a'), readElement(root, '#c')]] });
+  });
+
+  it('a toggle switches every list of the selected items when one of them has another kind', () => {
+    const root = createRoot('<ol id="o"><li id="a">a<ul id="n"><li id="b">b</li></ul></li></ol>');
+
+    expect(decide(root, { kind: 'toggleList', to: LIST_KIND.ordered }, createSpan(root, ['#a', 0], ['#b', 1])))
+      .toEqual({ mode: 'switch', lists: [readElement(root, '#o'), readElement(root, '#n')], to: LIST_KIND.ordered });
+  });
+
   it('indent and outdent have no target when there is no owning item', () => {
     const root = createRoot('<p>a</p>');
     const range = createCaret(root, 'p', 0);
@@ -96,77 +124,97 @@ describe('deciding the mode and targets', () => {
       decide(root, { kind: 'outdentList' }, range),
     ]).toEqual([{ mode: 'none' }, { mode: 'none' }]);
   });
-});
 
-describe('target items', () => {
-  it('returns the owning item through a later item of the same list when the end point is inside that item', () => {
-    const root = createRoot('<ul><li id="a">a</li>\n<li id="b">b</li>\n<li id="c">c</li></ul>');
+  it('indent and outdent move one group per list in document order', () => {
+    const root = createRoot('<ul><li id="a">a<ul><li id="b">b</li><li id="c">c</li></ul></li><li id="d">d</li></ul>');
+    const range = createSpan(root, ['#c', 0], ['#d', 1]);
+    const groups = [[readElement(root, '#c')], [readElement(root, '#d')]];
 
-    expect(collectTargetItems(readElement(root, '#a'), createSpan(root, ['#a', 0], ['#b', 1])))
-      .toEqual([readElement(root, '#a'), readElement(root, '#b')]);
+    expect([
+      decide(root, { kind: 'indentList' }, range),
+      decide(root, { kind: 'outdentList' }, range),
+    ]).toEqual([{ mode: 'indent', groups }, { mode: 'outdent', groups }]);
   });
 
-  it('goes up to the last item when the end point is after the list, and up to a later item when the end point is inside its nested list', () => {
-    const root = createRoot(
-      '<ul><li id="a">a</li><li id="b">b<ul><li id="x">x</li></ul></li><li id="c">c</li></ul><p>p</p>',
-    );
+  it('indent and outdent leave out a group inside an item of an earlier group, which moves along with it', () => {
+    const root = createRoot('<ul><li id="a">a</li><li id="b">b<ul><li id="c">c</li></ul></li><li id="d">d</li></ul>');
+
+    expect(decide(root, { kind: 'outdentList' }, createSpan(root, ['#b', 0], ['#d', 1])))
+      .toEqual({ mode: 'outdent', groups: [[readElement(root, '#b'), readElement(root, '#d')]] });
+  });
+
+  it('indent from a block of the owning item that is not its line moves the owning item', () => {
+    const root = createRoot('<ul><li id="a">a</li><li id="b">b<p>p</p></li></ul>');
+
+    expect(decide(root, { kind: 'indentList' }, createCaret(root, 'p', 0)))
+      .toEqual({ mode: 'indent', groups: [[readElement(root, '#b')]] });
+  });
+});
+
+describe('selected items', () => {
+  it('returns the items whose line the range is on, at any level, leaving out a line the range ends at the start of', () => {
+    const root = createRoot('<ul><li id="a">a<ul><li id="b">b</li></ul></li><li id="c">c</li><li id="d">d</li></ul>');
     const owning = readElement(root, '#a');
 
     expect([
-      collectTargetItems(owning, createSpan(root, ['#a', 0], ['p', 1])),
-      collectTargetItems(owning, createSpan(root, ['#a', 0], ['#x', 1])),
+      collectSelectedItems(owning, createSpan(root, ['#a', 0], ['#c', 1]), root),
+      collectSelectedItems(owning, createSpan(root, ['#a', 0], ['#c', 0]), root),
     ]).toEqual([
       [owning, readElement(root, '#b'), readElement(root, '#c')],
       [owning, readElement(root, '#b')],
     ]);
   });
-});
 
-describe('lists to switch', () => {
-  it('with a range, returns the owning item\'s list followed by the nested lists the range overlaps, leaving out a nested list the range does not reach', () => {
-    const root = createRoot(
-      '<ul id="o"><li id="a">a<ul id="n"><li>b</li></ul></li><li id="c">c<ul id="m"><li>d</li></ul></li></ul>',
-    );
+  it('includes an empty line between the ends', () => {
+    const root = createRoot('<ul><li id="a">a</li><li id="e"><br></li><li id="c">c</li></ul>');
+    const owning = readElement(root, '#a');
 
-    expect(collectListsToSwitch(readElement(root, '#o'), createSpan(root, ['#a', 0], ['#c', 1])))
-      .toEqual([readElement(root, '#o'), readElement(root, '#n')]);
+    expect(collectSelectedItems(owning, createSpan(root, ['#a', 0], ['#c', 1]), root))
+      .toEqual([owning, readElement(root, '#e'), readElement(root, '#c')]);
   });
 
-  it('with only a caret, returns only the owning item\'s list, even when the caret is at the start of a nested list', () => {
-    const root = createRoot('<ul id="o"><li>a<ul id="n"><li>b</li></ul></li></ul>');
-    const nested = readElement(root, '#n');
+  it('with a caret, returns the item whose line holds it, and nothing in a block of the item that is not the line', () => {
+    const root = createRoot('<ul><li id="a">a<p>p</p></li></ul>');
+    const owning = readElement(root, '#a');
 
-    expect(collectListsToSwitch(readElement(root, '#o'), createRange(nested, 0, nested, 0)))
-      .toEqual([readElement(root, '#o')]);
+    expect([
+      collectSelectedItems(owning, createCaret(root, '#a', 0), root),
+      collectSelectedItems(owning, createCaret(root, 'p', 0), root),
+    ]).toEqual([[owning], []]);
   });
 
-  it('leaves out the lists in a cell and in a collapsible section even when the range overlaps them', () => {
-    const root = createRoot(
-      '<ul id="o"><li id="a">a<table><tbody><tr><td><ul><li>t</li></ul></td></tr></tbody></table>'
-      + '<details open><summary>s</summary><ul><li>d</li></ul></details></li><li id="c">c</li></ul>',
-    );
+  it('takes a heading that is the first child of an item as its line at either end of the range', () => {
+    const root = createRoot('<ul><li id="a"><h2>a</h2></li><li id="b"><h2>b</h2></li></ul>');
+    const owning = readElement(root, '#a');
 
-    expect(collectListsToSwitch(readElement(root, '#o'), createSpan(root, ['#a', 0], ['#c', 1])))
-      .toEqual([readElement(root, '#o')]);
+    expect([
+      collectSelectedItems(owning, createCaret(root, '#a > h2', 1), root),
+      collectSelectedItems(owning, createSpan(root, ['#a > h2', 0], ['#b > h2', 0]), root),
+    ]).toEqual([[owning], [owning]]);
   });
 
-  it('leaves out the lists in the body and a reply of a comment even when the range overlaps them', () => {
+  it('leaves out the items in a cell, a collapsible section and the entries of a comment, and those of another list', () => {
     const root = createRoot(
-      '<ul id="o"><li id="a">a<comment>t<comment-body><ul><li>b</li></ul></comment-body>'
-      + '<comment-reply><ul><li>r</li></ul></comment-reply></comment></li><li id="c">c</li></ul>',
+      '<ul><li id="a">a<comment>t<comment-body><ul><li>b</li></ul></comment-body>'
+      + '<comment-reply><ul><li>r</li></ul></comment-reply></comment>'
+      + '<table><tbody><tr><td><ul><li>t</li></ul></td></tr></tbody></table>'
+      + '<details open><summary>s</summary><ul><li>d</li></ul></details></li><li id="c">c</li></ul>'
+      + '<ul><li id="o">o</li></ul>',
     );
+    const owning = readElement(root, '#a');
 
-    expect(collectListsToSwitch(readElement(root, '#o'), createSpan(root, ['#a', 0], ['#c', 1])))
-      .toEqual([readElement(root, '#o')]);
+    expect(collectSelectedItems(owning, createSpan(root, ['#a', 0], ['#o', 1]), root))
+      .toEqual([owning, readElement(root, '#c')]);
   });
 
-  it('includes a list inside a blockquote in an item when the range overlaps it', () => {
+  it('includes the items of a list inside a blockquote in an item', () => {
     const root = createRoot(
-      '<ul id="o"><li id="a">a<blockquote><ul id="q"><li>q</li></ul></blockquote></li><li id="c">c</li></ul>',
+      '<ul><li id="a">a<blockquote><ul><li id="q">q</li></ul></blockquote></li><li id="c">c</li></ul>',
     );
+    const owning = readElement(root, '#a');
 
-    expect(collectListsToSwitch(readElement(root, '#o'), createSpan(root, ['#a', 0], ['#c', 1])))
-      .toEqual([readElement(root, '#o'), readElement(root, '#q')]);
+    expect(collectSelectedItems(owning, createSpan(root, ['#a', 0], ['#c', 1]), root))
+      .toEqual([owning, readElement(root, '#q'), readElement(root, '#c')]);
   });
 });
 
@@ -224,12 +272,31 @@ describe('querying the list kind', () => {
     expect([withoutSelection, readListKindAt(root)]).toEqual([undefined, undefined]);
   });
 
-  it('returns ordered in a paragraph inside a numbered list item, and "none" in a cell inside the item', () => {
+  it('returns ordered on the line of a numbered list item, and "none" in a paragraph that is not the line and in a cell inside the item', () => {
     const root = mountRoot('<ol><li>a<p>p</p><table><tbody><tr><td>t</td></tr></tbody></table></li></ol>');
+    select(createCaret(root, 'li', 0));
+    const onLine = readListKindAt(root);
     select(createCaret(root, 'p', 0));
     const inParagraph = readListKindAt(root);
     select(createCaret(root, 'td', 0));
 
-    expect([inParagraph, readListKindAt(root)]).toEqual([LIST_KIND.ordered, undefined]);
+    expect([onLine, inParagraph, readListKindAt(root)]).toEqual([LIST_KIND.ordered, undefined, undefined]);
+  });
+
+  it('returns the kind of the list in a heading that is the first child of an item', () => {
+    const root = mountRoot('<ol><li><h2>a</h2></li></ol>');
+    select(createCaret(root, 'h2', 1));
+
+    expect(readListKindAt(root)).toBe(LIST_KIND.ordered);
+  });
+
+  it('returns the kind shared by the lists of all the selected items, and "none" when they differ', () => {
+    const same = mountRoot('<ul><li id="a">a<ul><li id="b">b</li></ul></li></ul>');
+    select(createSpan(same, ['#a', 0], ['#b', 1]));
+    const shared = readListKindAt(same);
+    const mixed = mountRoot('<ol><li id="a">a<ul><li id="b">b</li></ul></li></ol>');
+    select(createSpan(mixed, ['#a', 0], ['#b', 1]));
+
+    expect([shared, readListKindAt(mixed)]).toEqual([LIST_KIND.bullet, undefined]);
   });
 });

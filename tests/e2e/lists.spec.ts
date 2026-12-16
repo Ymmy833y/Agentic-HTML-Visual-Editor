@@ -11,7 +11,9 @@ import {
   deleteWordBackward,
   focusEditor,
   openEditor,
+  paste,
   placeCaret,
+  pressPrimaryShortcut,
   readBodyHtml,
   selectAll,
 } from './helpers/editing';
@@ -24,6 +26,37 @@ const TOOLBAR = `#${TOOLBAR_ELEMENT_ID}`;
 
 /** The 2 list slots. */
 const LIST_SLOTS = [TOOLBAR_SLOT.bulletList, TOOLBAR_SLOT.orderedList];
+
+/** A numbered list three levels deep, laid out one tag per line as a person writes it. */
+const NESTED_LISTS = [
+  '\n<ol>',
+  '<li>Prepare the build',
+  '<ul>',
+  '<li>Update the version',
+  '<ul>',
+  '<li>package.json</li>',
+  '<li>CHANGELOG</li>',
+  '</ul>',
+  '</li>',
+  '<li>Write the changelog</li>',
+  '</ul>',
+  '</li>',
+  '<li>Publish</li>',
+  '</ol>\n',
+].join('\n');
+
+/** The outline of the nested lists as they are opened. */
+const NESTED_OUTLINE = [
+  '1. Prepare the build',
+  '  - Update the version',
+  '    - package.json',
+  '    - CHANGELOG',
+  '  - Write the changelog',
+  '1. Publish',
+];
+
+/** An item without a line of its own: a nested list right at its start, its marker on the line of the nested item. */
+const LINE_LESS_ITEM = /<li[^>]*>\s*<(?:ul|ol)[\s>]/u;
 
 /** The colours given by the light, dark and high-contrast themes. */
 const THEME_COLORS = [
@@ -43,6 +76,12 @@ declare global {
 interface TextPoint {
   readonly selector: string;
   readonly childIndex: number;
+  readonly offset: number;
+}
+
+/** A position in the first text node of the editor root that starts with the given text. */
+interface TextAnchor {
+  readonly text: string;
   readonly offset: number;
 }
 
@@ -213,6 +252,152 @@ async function readForwardedKeys(page: Page): Promise<string[]> {
  */
 async function replaceBody(page: Page, body: string): Promise<void> {
   await page.evaluate((text) => window.__documentReplacementProbe?.(text), `${PROLOGUE}${body}${EPILOGUE}`);
+}
+
+/**
+ * Selects between two positions given by the text they are in. Focus is put on the editor root.
+ *
+ * @param page The page to operate on.
+ * @param start The start point.
+ * @param end The end point.
+ */
+async function selectBetweenTexts(page: Page, start: TextAnchor, end: TextAnchor): Promise<void> {
+  await page.evaluate((argument) => {
+    const root = document.getElementById(argument.rootId);
+    if (root === null) {
+      throw new Error('editor root not found');
+    }
+    const find = (anchor: { text: string }): Node => {
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+        if (node.textContent?.startsWith(anchor.text) === true) {
+          return node;
+        }
+      }
+      throw new Error(`text not found: ${anchor.text}`);
+    };
+
+    const range = document.createRange();
+    range.setStart(find(argument.start), argument.start.offset);
+    range.setEnd(find(argument.end), argument.end.offset);
+    root.focus();
+    const selection = window.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+  }, { start, end, rootId: EDITOR_ROOT_ELEMENT_ID });
+}
+
+/** The box of a piece of text on screen, in CSS pixels. */
+interface TextBox {
+  readonly left: number;
+  readonly right: number;
+  readonly top: number;
+  readonly bottom: number;
+}
+
+/**
+ * Reads the box of the text at the start of a line.
+ *
+ * @param page The page to operate on.
+ * @param text The text at the start of the line.
+ * @returns The box around the given text in the first text node of the editor root that starts with it.
+ */
+async function readTextBox(page: Page, text: string): Promise<TextBox> {
+  return page.evaluate((argument) => {
+    const root = document.getElementById(argument.rootId);
+    const walker = document.createTreeWalker(root ?? document.body, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      if (node.textContent?.startsWith(argument.text) === true) {
+        const range = document.createRange();
+        range.setStart(node, 0);
+        range.setEnd(node, argument.text.length);
+        const { left, right, top, bottom } = range.getBoundingClientRect();
+        return { left, right, top, bottom };
+      }
+    }
+    throw new Error(`text not found: ${argument.text}`);
+  }, { text, rootId: EDITOR_ROOT_ELEMENT_ID });
+}
+
+/**
+ * Triple-clicks the text at the start of a line, so the browser selects the line as it does for a person.
+ *
+ * @param page The page to operate on.
+ * @param text The text at the start of the line.
+ */
+async function tripleClickLine(page: Page, text: string): Promise<void> {
+  const box = await readTextBox(page, text);
+  await page.mouse.click((box.left + box.right) / 2, (box.top + box.bottom) / 2, { clickCount: 3 });
+}
+
+/**
+ * Clicks to the right of the text of a line, so the browser places the caret as it does for a person.
+ *
+ * @param page The page to operate on.
+ * @param text The whole text of the line.
+ * @param gap How far right of the end of the text to click, in CSS pixels.
+ */
+async function clickRightOfLine(page: Page, text: string, gap: number): Promise<void> {
+  const box = await readTextBox(page, text);
+  await page.mouse.click(box.right + gap, (box.top + box.bottom) / 2);
+}
+
+/**
+ * Reads the lines one each: for a list item, the indent of its level, the marker of the list kind and the text of its
+ * line; for a paragraph that is not the line of an item, the indent of the items it is in and its text.
+ *
+ * An item without a line reads as a marker with no text, followed by its first nested item.
+ *
+ * @param page The page to operate on.
+ * @returns The lines, in document order.
+ */
+async function readOutline(page: Page): Promise<string[]> {
+  return page.evaluate((rootId) => {
+    const root = document.getElementById(rootId);
+    const blocks = new Set(['p', 'div', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote', 'pre', 'table', 'details', 'hr', 'ul', 'ol']);
+    const isBlank = (node: Node): boolean => node instanceof Text && node.data.trim() === '';
+    const readIndent = (element: Element): string => {
+      let depth = 0;
+      for (let parent = element.parentElement; parent !== null && parent !== root; parent = parent.parentElement) {
+        if (parent.localName === 'li') {
+          depth += 1;
+        }
+      }
+      return '  '.repeat(depth);
+    };
+    const lines: string[] = [];
+    for (const element of root?.querySelectorAll('li, p') ?? []) {
+      const parent = element.parentElement;
+      const leading = parent === null ? undefined : [...parent.childNodes].find((node) => !isBlank(node));
+      if (element.localName === 'p') {
+        if (parent?.localName !== 'li' || leading !== element) {
+          lines.push(`${readIndent(element)}${element.textContent?.trim() ?? ''}`.trimEnd());
+        }
+        continue;
+      }
+      const first = [...element.childNodes].find((node) => !isBlank(node));
+      let text = first instanceof Element && first.localName === 'p' ? first.textContent ?? '' : '';
+      for (const node of first instanceof Element && first.localName === 'p' ? [] : element.childNodes) {
+        if (node instanceof Element && blocks.has(node.localName)) {
+          break;
+        }
+        text += node.textContent ?? '';
+      }
+      const marker = parent?.localName === 'ol' ? '1.' : '-';
+      lines.push(`${readIndent(element)}${marker} ${text.trim()}`.trimEnd());
+    }
+    return lines;
+  }, EDITOR_ROOT_ELEMENT_ID);
+}
+
+/**
+ * Reads the body that saving writes.
+ *
+ * @param page The page to operate on.
+ * @returns The saved body. Empty before mounting.
+ */
+async function readSavedBody(page: Page): Promise<string> {
+  return page.evaluate(() => window.__serializationProbe?.()?.body ?? '');
 }
 
 /**
@@ -756,7 +941,7 @@ test.describe('Enter in list items', () => {
       .toEqual(['\n<ul><li>a</li></ul>\n<p><br></p>\n', true]);
   });
 
-  test('selecting from the line of an item with a nested list into a nested item and pressing Enter deletes the range and splits the item', async ({ page }) => {
+  test('selecting from the line of an item with a nested list into a nested item and pressing Enter joins both ends into the line of the item and splits it there', async ({ page }) => {
     await openEditor(page, '\n<ul><li>abc<ul><li>def</li></ul></li></ul>\n');
     await selectRange(
       page,
@@ -766,7 +951,7 @@ test.describe('Enter in list items', () => {
 
     await page.keyboard.press('Enter');
 
-    expect(await readBodyHtml(page)).toBe('\n<ul><li>a<ul>\n<li><br></li>\n<li>ef</li></ul></li></ul>\n');
+    expect(await readBodyHtml(page)).toBe('\n<ul><li>a</li>\n<li>ef</li></ul>\n');
   });
 
   test('pressing Enter in the middle of an inline-only item splits it into two items', async ({ page }) => {
@@ -969,6 +1154,724 @@ test.describe('deleting at list boundaries', () => {
     await page.keyboard.press('Backspace');
 
     expect(await readBodyHtml(page)).toBe('\n<ul><li>ab</li></ul>\n');
+  });
+});
+
+test.describe('ranges over list levels', () => {
+  // Grant permissions so that paste can be checked with the real clipboard.
+  test.use({ permissions: ['clipboard-read', 'clipboard-write'] });
+
+  test('pressing Backspace over a range from an item line into a deeper nested item joins both ends into the line of the start item, and the items after the end move one level below it', async ({ page }) => {
+    await openEditor(page, NESTED_LISTS);
+    await selectBetweenTexts(page, { text: 'Prepare the build', offset: 4 }, { text: 'package.json', offset: 4 });
+
+    await page.keyboard.press('Backspace');
+
+    expect(await readOutline(page)).toEqual([
+      '1. Prepage.json',
+      '  - CHANGELOG',
+      '  - Write the changelog',
+      '1. Publish',
+    ]);
+    expect(await readSavedBody(page)).toBe([
+      '\n<ol>',
+      '<li>Prepage.json',
+      '<ul>',
+      '<li>CHANGELOG</li>',
+      '<li>Write the changelog</li>',
+      '</ul>',
+      '</li>',
+      '<li>Publish</li>',
+      '</ol>\n',
+    ].join('\n'));
+  });
+
+  test('typing over a range from an item line into a deeper nested item puts the character on the joined line', async ({ page }) => {
+    await openEditor(page, NESTED_LISTS);
+    await selectBetweenTexts(page, { text: 'Prepare the build', offset: 4 }, { text: 'package.json', offset: 4 });
+
+    await page.keyboard.type('X');
+
+    expect(await readOutline(page)).toEqual([
+      '1. PrepXage.json',
+      '  - CHANGELOG',
+      '  - Write the changelog',
+      '1. Publish',
+    ]);
+    expect(await readSavedBody(page)).not.toMatch(LINE_LESS_ITEM);
+  });
+
+  test('pasting text over a range from an item line into a deeper nested item puts the text on the joined line', async ({ page }) => {
+    await openEditor(page, NESTED_LISTS);
+    await selectBetweenTexts(page, { text: 'Prepare the build', offset: 4 }, { text: 'package.json', offset: 4 });
+
+    await paste(page, { 'text/plain': 'X' });
+
+    expect(await readOutline(page)).toEqual([
+      '1. PrepXage.json',
+      '  - CHANGELOG',
+      '  - Write the changelog',
+      '1. Publish',
+    ]);
+    expect(await readSavedBody(page)).toBe([
+      '\n<ol>',
+      '<li>PrepXage.json',
+      '<ul>',
+      '<li>CHANGELOG</li>',
+      '<li>Write the changelog</li>',
+      '</ul>',
+      '</li>',
+      '<li>Publish</li>',
+      '</ol>\n',
+    ].join('\n'));
+  });
+
+  test('committing an IME composition over a range from an item line into a deeper nested item puts the characters at the start and leaves the range in place', async ({ page }) => {
+    await openEditor(page, NESTED_LISTS);
+    await selectBetweenTexts(page, { text: 'Prepare the build', offset: 4 }, { text: 'package.json', offset: 4 });
+    const ime = await page.context().newCDPSession(page);
+
+    await ime.send('Input.imeSetComposition', { text: 'あ', selectionStart: 1, selectionEnd: 1 });
+    await ime.send('Input.insertText', { text: '亜' });
+
+    expect(await readSavedBody(page)).toBe(NESTED_LISTS.replace('Prepare the build', 'Prep亜are the build'));
+  });
+
+  const shallowerEnds = [
+    {
+      name: 'from the last nested item to the next top-level item with Delete',
+      start: { text: 'CHANGELOG', offset: 4 },
+      end: { text: 'Publish', offset: 3 },
+      key: 'Delete',
+      outline: ['1. Prepare the build', '  - Update the version', '    - package.json', '    - CHANlish'],
+    },
+    {
+      name: 'from a third-level item to a second-level item with Backspace',
+      start: { text: 'package.json', offset: 4 },
+      end: { text: 'Write the changelog', offset: 3 },
+      key: 'Backspace',
+      outline: ['1. Prepare the build', '  - Update the version', '    - packte the changelog', '1. Publish'],
+    },
+    {
+      name: 'from a second-level item to a top-level item with Delete',
+      start: { text: 'Write the changelog', offset: 3 },
+      end: { text: 'Publish', offset: 3 },
+      key: 'Delete',
+      outline: ['1. Prepare the build', '  - Update the version', '    - package.json', '    - CHANGELOG', '  - Wrilish'],
+    },
+  ];
+  for (const given of shallowerEnds) {
+    test(`deleting a range into a shallower item joins both ends at the level of the start item: ${given.name}`, async ({ page }) => {
+      await openEditor(page, NESTED_LISTS);
+      await selectBetweenTexts(page, given.start, given.end);
+
+      await page.keyboard.press(given.key);
+
+      expect(await readOutline(page)).toEqual(given.outline);
+      expect(await readSavedBody(page)).not.toMatch(LINE_LESS_ITEM);
+    });
+  }
+
+  test('typing over a range from a nested item into a shallower item puts the character on the line of the start item', async ({ page }) => {
+    await openEditor(page, NESTED_LISTS);
+    await selectBetweenTexts(page, { text: 'CHANGELOG', offset: 4 }, { text: 'Publish', offset: 3 });
+
+    await page.keyboard.type('X');
+
+    expect(await readOutline(page))
+      .toEqual(['1. Prepare the build', '  - Update the version', '    - package.json', '    - CHANXlish']);
+  });
+
+  test('typing over a range from the start of an item line to the end of a deeper nested item leaves one line at the start level, and Enter after the character adds an item at that level', async ({ page }) => {
+    await openEditor(page, NESTED_LISTS);
+    await selectBetweenTexts(page, { text: 'Update the version', offset: 0 }, { text: 'CHANGELOG', offset: 9 });
+
+    await page.keyboard.type('X');
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('Y');
+
+    expect(await readOutline(page)).toEqual([
+      '1. Prepare the build',
+      '  - X',
+      '  - Y',
+      '  - Write the changelog',
+      '1. Publish',
+    ]);
+    expect(await readSavedBody(page)).not.toMatch(LINE_LESS_ITEM);
+  });
+
+  test('triple-clicking the line of an item with a nested list and typing replaces only the text of the line', async ({ page }) => {
+    await openEditor(page, NESTED_LISTS);
+    await tripleClickLine(page, 'Update the version');
+
+    await page.keyboard.type('X');
+
+    expect(await readOutline(page)).toEqual([
+      '1. Prepare the build',
+      '  - X',
+      '    - package.json',
+      '    - CHANGELOG',
+      '  - Write the changelog',
+      '1. Publish',
+    ]);
+    const saved = await readSavedBody(page);
+    expect([LINE_LESS_ITEM.test(saved), /<li>X\n<ul>/u.test(saved)]).toEqual([false, true]);
+  });
+
+  test('triple-clicking the line of a nested item without nested items and pressing Delete leaves the emptied line, and the next item keeps its level', async ({ page }) => {
+    await openEditor(page, NESTED_LISTS);
+    await tripleClickLine(page, 'CHANGELOG');
+
+    await page.keyboard.press('Delete');
+
+    expect(await readOutline(page)).toEqual([
+      '1. Prepare the build',
+      '  - Update the version',
+      '    - package.json',
+      '    -',
+      '  - Write the changelog',
+      '1. Publish',
+    ]);
+  });
+
+  test('triple-clicking the line of an item with a nested list and pressing Delete removes the item and lifts the nested list one level, keeping its kind', async ({ page }) => {
+    await openEditor(page, NESTED_LISTS);
+    await tripleClickLine(page, 'Prepare the build');
+
+    await page.keyboard.press('Delete');
+
+    expect([await readOutline(page), await readCaret(page)]).toEqual([
+      ['- Update the version', '  - package.json', '  - CHANGELOG', '- Write the changelog', '1. Publish'],
+      ['Update the version\n', 0],
+    ]);
+    expect(await readSavedBody(page)).toBe([
+      '\n\n<ul>',
+      '<li>Update the version',
+      '<ul>',
+      '<li>package.json</li>',
+      '<li>CHANGELOG</li>',
+      '</ul>',
+      '</li>',
+      '<li>Write the changelog</li>',
+      '</ul>',
+      '<ol>',
+      '<li>Publish</li>',
+      '</ol>\n',
+    ].join('\n'));
+  });
+
+  test('pressing Delete over a range from the start of an item line to the start of the next line removes the item as triple-clicking does', async ({ page }) => {
+    await openEditor(page, NESTED_LISTS);
+    await selectBetweenTexts(page, { text: 'Prepare the build', offset: 0 }, { text: 'Update the version', offset: 0 });
+
+    await page.keyboard.press('Delete');
+
+    expect(await readOutline(page))
+      .toEqual(['- Update the version', '  - package.json', '  - CHANGELOG', '- Write the changelog', '1. Publish']);
+  });
+
+  test('pressing Delete over a range from the end of an item line to the start of its first nested item joins the two lines', async ({ page }) => {
+    await openEditor(page, NESTED_LISTS);
+    await selectBetweenTexts(page, { text: 'Prepare the build', offset: 17 }, { text: 'Update the version', offset: 0 });
+
+    await page.keyboard.press('Delete');
+
+    expect(await readSavedBody(page)).toBe([
+      '\n<ol>',
+      '<li>Prepare the buildUpdate the version',
+      '<ul>',
+      '<li>package.json</li>',
+      '<li>CHANGELOG</li>',
+      '<li>Write the changelog</li>',
+      '</ul>',
+      '</li>',
+      '<li>Publish</li>',
+      '</ol>\n',
+    ].join('\n'));
+  });
+
+  test('cutting a range over list levels joins both ends as Backspace does', async ({ page }) => {
+    await openEditor(page, NESTED_LISTS);
+    await selectBetweenTexts(page, { text: 'package.json', offset: 4 }, { text: 'Write the changelog', offset: 3 });
+
+    await pressPrimaryShortcut(page, 'X');
+
+    expect(await readOutline(page))
+      .toEqual(['1. Prepare the build', '  - Update the version', '    - packte the changelog', '1. Publish']);
+  });
+
+  test('pressing Delete over a range between two items of the same nested list merges them as before', async ({ page }) => {
+    await openEditor(page, NESTED_LISTS);
+    await selectBetweenTexts(page, { text: 'package.json', offset: 4 }, { text: 'CHANGELOG', offset: 4 });
+
+    await page.keyboard.press('Delete');
+
+    expect(await readOutline(page)).toEqual([
+      '1. Prepare the build',
+      '  - Update the version',
+      '    - packGELOG',
+      '  - Write the changelog',
+      '1. Publish',
+    ]);
+  });
+
+  test('deleting all the text of both items of a nested list and typing leaves one item holding the character', async ({ page }) => {
+    await openEditor(page, NESTED_LISTS);
+    await selectBetweenTexts(page, { text: 'package.json', offset: 0 }, { text: 'CHANGELOG', offset: 9 });
+
+    await page.keyboard.press('Delete');
+    await page.keyboard.type('X');
+
+    expect(await readOutline(page)).toEqual([
+      '1. Prepare the build',
+      '  - Update the version',
+      '    - X',
+      '  - Write the changelog',
+      '1. Publish',
+    ]);
+  });
+
+  test('pressing Shift+End and Delete in the line of an item with a nested list deletes only the rest of the line', async ({ page }) => {
+    await openEditor(page, NESTED_LISTS);
+    await selectBetweenTexts(page, { text: 'Update the version', offset: 6 }, { text: 'Update the version', offset: 6 });
+
+    await page.keyboard.press('Shift+End');
+    await page.keyboard.press('Delete');
+
+    expect(await readOutline(page)).toEqual([
+      '1. Prepare the build',
+      '  - Update',
+      '    - package.json',
+      '    - CHANGELOG',
+      '  - Write the changelog',
+      '1. Publish',
+    ]);
+  });
+
+  test('pressing Enter over a range between two items of the same list splits the joined line at that level', async ({ page }) => {
+    await openEditor(page, NESTED_LISTS);
+    await selectBetweenTexts(page, { text: 'Update the version', offset: 6 }, { text: 'Write the changelog', offset: 5 });
+
+    await page.keyboard.press('Enter');
+
+    expect(await readOutline(page))
+      .toEqual(['1. Prepare the build', '  - Update', '  - the changelog', '1. Publish']);
+  });
+
+  test('selecting all and pressing Delete leaves one empty paragraph', async ({ page }) => {
+    await openEditor(page, NESTED_LISTS);
+    await focusEditor(page);
+    await selectAll(page);
+
+    await page.keyboard.press('Delete');
+
+    expect(await readBodyHtml(page)).toBe('\n<p><br></p>\n');
+  });
+
+  test('selecting all and typing leaves one item holding the character', async ({ page }) => {
+    await openEditor(page, NESTED_LISTS);
+    await focusEditor(page);
+    await selectAll(page);
+
+    await page.keyboard.type('X');
+
+    expect(await readOutline(page)).toEqual(['1. X']);
+  });
+});
+
+test.describe('Enter, Tab and the list buttons on nested lists', () => {
+  /**
+   * Reads the pressed state of the 2 list buttons.
+   *
+   * @param page The page to operate on.
+   * @returns The pressed state of bulleted list and numbered list.
+   */
+  async function readListPressed(page: Page): Promise<(string | null)[]> {
+    await settleFollow(page);
+    return [await readPressed(page, TOOLBAR_SLOT.bulletList), await readPressed(page, TOOLBAR_SLOT.orderedList)];
+  }
+
+  /**
+   * Places the caret in the first text of the editor root that starts with the given text.
+   *
+   * @param page The page to operate on.
+   * @param text The text at the start of the line.
+   * @param offset The offset within the text.
+   */
+  async function placeCaretAtText(page: Page, text: string, offset: number): Promise<void> {
+    await selectBetweenTexts(page, { text, offset }, { text, offset });
+  }
+
+  test('pressing Enter again and again in an empty nested item takes it one level out each time, and at the top it becomes a paragraph that takes what is typed', async ({ page }) => {
+    await openEditor(page, NESTED_LISTS);
+    await placeCaretAtText(page, 'CHANGELOG', 9);
+
+    for (let count = 0; count < 4; count += 1) {
+      await page.keyboard.press('Enter');
+    }
+    await page.keyboard.type('X');
+
+    expect(await readOutline(page)).toEqual([
+      '1. Prepare the build',
+      '  - Update the version',
+      '    - package.json',
+      '    - CHANGELOG',
+      'X',
+      '- Write the changelog',
+      '1. Publish',
+    ]);
+    expect(await readSavedBody(page)).not.toMatch(LINE_LESS_ITEM);
+  });
+
+  test('typing into the empty line of an item that has taken the following items as its nested list saves no line break before the nested list', async ({ page }) => {
+    await openEditor(page, NESTED_LISTS);
+    await placeCaretAtText(page, 'CHANGELOG', 9);
+
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('X');
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('Y');
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('Z');
+
+    expect(await readOutline(page)).toEqual([
+      '1. Prepare the build',
+      '  - Update the version',
+      '    - package.json',
+      '    - CHANGELOG',
+      '    - X',
+      '  - Y',
+      '1. Z',
+      '  - Write the changelog',
+      '1. Publish',
+    ]);
+    expect(await readSavedBody(page)).toMatch(/<li>Z\n<ul>/u);
+  });
+
+  test('pressing Tab in an item after an item whose nested list is of another kind moves it to the end of that list, taking its kind', async ({ page }) => {
+    await openEditor(page, NESTED_LISTS);
+    await placeCaretAtText(page, 'Publish', 3);
+
+    await page.keyboard.press('Tab');
+
+    expect(await readOutline(page)).toEqual([
+      '1. Prepare the build',
+      '  - Update the version',
+      '    - package.json',
+      '    - CHANGELOG',
+      '  - Write the changelog',
+      '  - Publish',
+    ]);
+  });
+
+  test('pressing Tab in a bulleted item after an item whose nested list is numbered moves it into that list', async ({ page }) => {
+    await openEditor(page, '\n<ul><li>a<ol><li>x</li></ol></li><li>b</li></ul>\n');
+    await placeCaretAtText(page, 'b', 1);
+
+    await page.keyboard.press('Tab');
+
+    expect(await readBodyHtml(page)).toBe('\n<ul><li>a<ol><li>x</li>\n<li>b</li></ol></li></ul>\n');
+  });
+
+  test('pressing Tab over a range from a third-level item into a second-level item moves both one level deeper', async ({ page }) => {
+    await openEditor(page, NESTED_LISTS);
+    await selectBetweenTexts(page, { text: 'CHANGELOG', offset: 2 }, { text: 'Write the changelog', offset: 5 });
+
+    await page.keyboard.press('Tab');
+
+    expect(await readOutline(page)).toEqual([
+      '1. Prepare the build',
+      '  - Update the version',
+      '    - package.json',
+      '      - CHANGELOG',
+      '    - Write the changelog',
+      '1. Publish',
+    ]);
+    expect(await readSavedBody(page)).not.toMatch(LINE_LESS_ITEM);
+  });
+
+  test('pressing Tab over a range from the first item of a nested list changes nothing, as no selected group has an item before it', async ({ page }) => {
+    await openEditor(page, NESTED_LISTS);
+    await selectBetweenTexts(page, { text: 'Update the version', offset: 2 }, { text: 'Write the changelog', offset: 5 });
+
+    await page.keyboard.press('Tab');
+
+    expect(await readOutline(page)).toEqual(NESTED_OUTLINE);
+  });
+
+  test('pressing Shift+Tab over a range from a third-level item into a second-level item moves every selected item one level out', async ({ page }) => {
+    await openEditor(page, NESTED_LISTS);
+    await selectBetweenTexts(page, { text: 'package.json', offset: 2 }, { text: 'Write the changelog', offset: 5 });
+
+    await page.keyboard.press('Shift+Tab');
+
+    expect(await readOutline(page)).toEqual([
+      '1. Prepare the build',
+      '  - Update the version',
+      '  - package.json',
+      '  - CHANGELOG',
+      '1. Write the changelog',
+      '1. Publish',
+    ]);
+    expect(await readSavedBody(page)).not.toMatch(LINE_LESS_ITEM);
+  });
+
+  test('selecting all and pressing Tab changes nothing, and Shift+Tab then moves everything one level out', async ({ page }) => {
+    await openEditor(page, NESTED_LISTS);
+    await focusEditor(page);
+    await selectAll(page);
+
+    await page.keyboard.press('Tab');
+    const afterTab = await readOutline(page);
+    await page.keyboard.press('Shift+Tab');
+
+    expect([afterTab, await readOutline(page)]).toEqual([
+      NESTED_OUTLINE,
+      ['Prepare the build', '- Update the version', '  - package.json', '  - CHANGELOG', '- Write the changelog', 'Publish'],
+    ]);
+  });
+
+  const levelSwitches = [
+    {
+      name: 'a third-level item',
+      text: 'package.json',
+      outline: ['1. Prepare the build', '  - Update the version', '    1. package.json', '    1. CHANGELOG', '  - Write the changelog', '1. Publish'],
+    },
+    {
+      name: 'a second-level item',
+      text: 'Write the changelog',
+      outline: ['1. Prepare the build', '  1. Update the version', '    - package.json', '    - CHANGELOG', '  1. Write the changelog', '1. Publish'],
+    },
+  ];
+  for (const given of levelSwitches) {
+    test(`pressing numbered list with the caret in a nested item switches only the list of that item: ${given.name}`, async ({ page }) => {
+      await openEditor(page, NESTED_LISTS);
+      await placeCaretAtText(page, given.text, 3);
+
+      await pressToolbarItem(page, TOOLBAR_SLOT.orderedList);
+
+      expect(await readOutline(page)).toEqual(given.outline);
+    });
+  }
+
+  const nestedUnwraps = [
+    {
+      name: 'the first item',
+      text: 'package.json',
+      outline: ['1. Prepare the build', '  - Update the version', '    package.json', '    - CHANGELOG', '  - Write the changelog', '1. Publish'],
+    },
+    {
+      name: 'the last item',
+      text: 'CHANGELOG',
+      outline: ['1. Prepare the build', '  - Update the version', '    - package.json', '    CHANGELOG', '  - Write the changelog', '1. Publish'],
+    },
+  ];
+  for (const given of nestedUnwraps) {
+    test(`pressing bulleted list in a nested bulleted item turns it into a paragraph of its parent item and clears the pressed state: ${given.name}`, async ({ page }) => {
+      await openEditor(page, NESTED_LISTS);
+      await placeCaretAtText(page, given.text, 3);
+
+      await pressToolbarItem(page, TOOLBAR_SLOT.bulletList);
+
+      expect([await readOutline(page), await readListPressed(page)]).toEqual([given.outline, ['false', 'false']]);
+    });
+  }
+
+  const pressedTwice = [
+    {
+      name: 'the first item of the nested list',
+      prepare: async (page: Page): Promise<void> => placeCaretAtText(page, 'package.json', 3),
+      outline: NESTED_OUTLINE,
+    },
+    {
+      name: 'an empty item at the end of the nested list',
+      prepare: async (page: Page): Promise<void> => {
+        await placeCaretAtText(page, 'CHANGELOG', 9);
+        await page.keyboard.press('Enter');
+      },
+      outline: [...NESTED_OUTLINE.slice(0, 4), '    -', ...NESTED_OUTLINE.slice(4)],
+    },
+  ];
+  for (const given of pressedTwice) {
+    test(`pressing bulleted list twice in a nested bulleted item puts the marker back: ${given.name}`, async ({ page }) => {
+      await openEditor(page, NESTED_LISTS);
+      await given.prepare(page);
+
+      await pressToolbarItem(page, TOOLBAR_SLOT.bulletList);
+      await pressToolbarItem(page, TOOLBAR_SLOT.bulletList);
+
+      expect([await readOutline(page), await readListPressed(page)]).toEqual([given.outline, ['true', 'false']]);
+    });
+  }
+
+  test('pressing bulleted list twice in an item with a nested list takes its marker off and puts it back, its nested items staying one level up', async ({ page }) => {
+    await openEditor(page, NESTED_LISTS);
+    await placeCaretAtText(page, 'Update the version', 3);
+
+    await pressToolbarItem(page, TOOLBAR_SLOT.bulletList);
+    const first = [await readOutline(page), await readListPressed(page)];
+    await pressToolbarItem(page, TOOLBAR_SLOT.bulletList);
+
+    expect([first, [await readOutline(page), await readListPressed(page)]]).toEqual([
+      [
+        ['1. Prepare the build', '  Update the version', '  - package.json', '  - CHANGELOG', '  - Write the changelog', '1. Publish'],
+        ['false', 'false'],
+      ],
+      [
+        ['1. Prepare the build', '  - Update the version', '  - package.json', '  - CHANGELOG', '  - Write the changelog', '1. Publish'],
+        ['true', 'false'],
+      ],
+    ]);
+  });
+
+  test('pressing numbered list in a top-level item with a nested list turns it into a paragraph, and the nested list moves one level up', async ({ page }) => {
+    await openEditor(page, NESTED_LISTS);
+    await placeCaretAtText(page, 'Prepare the build', 3);
+
+    await pressToolbarItem(page, TOOLBAR_SLOT.orderedList);
+
+    expect(await readOutline(page))
+      .toEqual(['Prepare the build', '- Update the version', '  - package.json', '  - CHANGELOG', '- Write the changelog', '1. Publish']);
+  });
+
+  test('selecting all and pressing bulleted list twice turns every list bulleted, then takes every marker off', async ({ page }) => {
+    await openEditor(page, NESTED_LISTS);
+    await focusEditor(page);
+    await selectAll(page);
+
+    await pressToolbarItem(page, TOOLBAR_SLOT.bulletList);
+    const first = [await readOutline(page), await readListPressed(page)];
+    await pressToolbarItem(page, TOOLBAR_SLOT.bulletList);
+
+    expect([first, await readOutline(page)]).toEqual([
+      [
+        ['- Prepare the build', '  - Update the version', '    - package.json', '    - CHANGELOG', '  - Write the changelog', '- Publish'],
+        ['true', 'false'],
+      ],
+      ['Prepare the build', 'Update the version', 'package.json', 'CHANGELOG', 'Write the changelog', 'Publish'],
+    ]);
+  });
+
+  const numberedEverywhere = [
+    '1. Prepare the build',
+    '  1. Update the version',
+    '    1. package.json',
+    '    1. CHANGELOG',
+    '  1. Write the changelog',
+    '1. Publish',
+  ];
+
+  test('selecting all and pressing numbered list turns every list numbered, even when the outermost one already is', async ({ page }) => {
+    await openEditor(page, NESTED_LISTS);
+    await focusEditor(page);
+    await selectAll(page);
+
+    await pressToolbarItem(page, TOOLBAR_SLOT.orderedList);
+
+    expect([await readOutline(page), await readListPressed(page)]).toEqual([numberedEverywhere, ['false', 'true']]);
+  });
+
+  test('pressing numbered list over a range from a third-level item to a top-level item turns the lists of every selected item numbered', async ({ page }) => {
+    await openEditor(page, NESTED_LISTS);
+    await selectBetweenTexts(page, { text: 'package.json', offset: 2 }, { text: 'Publish', offset: 3 });
+
+    await pressToolbarItem(page, TOOLBAR_SLOT.orderedList);
+
+    expect(await readOutline(page)).toEqual(numberedEverywhere);
+  });
+
+  test('with the caret on the line of an item at each level, only the button of the kind of that item\'s list is pressed', async ({ page }) => {
+    await openEditor(page, NESTED_LISTS);
+    const pressed: (string | null)[][] = [];
+
+    for (const text of ['Prepare the build', 'Update the version', 'package.json']) {
+      await placeCaretAtText(page, text, 3);
+      pressed.push(await readListPressed(page));
+    }
+
+    expect(pressed).toEqual([['false', 'true'], ['true', 'false'], ['true', 'false']]);
+  });
+});
+
+test.describe('clicking on the line of an item with a nested list', () => {
+  const clickedDocuments = [
+    {
+      name: 'one tag per line',
+      body: NESTED_LISTS,
+      lines: ['Prepare the build', 'Update the version'],
+      outline: ['1. Prepare the buildX', '  - Update the versionX', '    - package.json', '    - CHANGELOG', '  - Write the changelog', '1. Publish'],
+    },
+    {
+      name: 'compact',
+      body: '\n<ul><li>A<ul><li>B<ul><li>C</li></ul></li></ul></li></ul>\n',
+      lines: ['A', 'B'],
+      outline: ['- AX', '  - BX', '    - C'],
+    },
+    {
+      name: 'indented',
+      body: [
+        '\n<ul>',
+        '  <li>A',
+        '    <ul>',
+        '      <li>B',
+        '        <ul>',
+        '          <li>C</li>',
+        '        </ul>',
+        '      </li>',
+        '    </ul>',
+        '  </li>',
+        '</ul>\n',
+      ].join('\n'),
+      lines: ['A', 'B'],
+      outline: ['- AX', '  - BX', '    - C'],
+    },
+  ];
+  for (const given of clickedDocuments) {
+    for (const gap of [15, 300]) {
+      test(`clicking ${gap}px to the right of the text and typing puts the character at the end of the line: ${given.name}`, async ({ page }) => {
+        await openEditor(page, given.body);
+
+        for (const line of given.lines) {
+          await clickRightOfLine(page, line, gap);
+          await page.keyboard.type('X');
+        }
+
+        expect(await readOutline(page)).toEqual(given.outline);
+      });
+    }
+  }
+});
+
+test.describe('copying and pasting nested lists', () => {
+  test('copying an item together with its nested items and pasting it into an empty paragraph puts it in as an item with its nested items', async ({ page }) => {
+    await openEditor(page, `${NESTED_LISTS}<p><br></p>\n`);
+    await selectBetweenTexts(page, { text: 'Update the version', offset: 0 }, { text: 'CHANGELOG', offset: 9 });
+    await pressPrimaryShortcut(page, 'C');
+    await placeCaretAtElementStart(page, `${EDITOR_ROOT} > p`);
+
+    await pressPrimaryShortcut(page, 'V');
+
+    expect(await readOutline(page))
+      .toEqual([...NESTED_OUTLINE, '- Update the version', '  - package.json', '  - CHANGELOG']);
+    expect(await readSavedBody(page)).not.toMatch(LINE_LESS_ITEM);
+  });
+
+  test('cutting a range over list levels and pasting it back at the same place restores the items', async ({ page }) => {
+    await openEditor(page, NESTED_LISTS);
+    await selectBetweenTexts(page, { text: 'package.json', offset: 4 }, { text: 'Write the changelog', offset: 3 });
+    await pressPrimaryShortcut(page, 'X');
+    const cut = await readOutline(page);
+
+    await pressPrimaryShortcut(page, 'V');
+    await page.keyboard.type('X');
+
+    expect([cut, await readOutline(page)]).toEqual([
+      ['1. Prepare the build', '  - Update the version', '    - packte the changelog', '1. Publish'],
+      [...NESTED_OUTLINE.slice(0, 4), '  - WriXte the changelog', '1. Publish'],
+    ]);
+    expect(await readSavedBody(page)).not.toMatch(LINE_LESS_ITEM);
   });
 });
 

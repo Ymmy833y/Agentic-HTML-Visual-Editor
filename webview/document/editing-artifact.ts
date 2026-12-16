@@ -12,6 +12,10 @@ export const INLINE_FORMAT_TAG_NAMES: ReadonlySet<string> = new Set([
 
 const HTML_WHITESPACE_ONLY_PATTERN = /^[\t\n\f\r ]*$/u;
 
+// Elements of a nested list. A nested list starts on a line of its own, so a br right before it closes a line that
+// would be closed anyway.
+const NESTED_LIST_TAG_NAMES: ReadonlySet<string> = new Set(['ul', 'ol']);
+
 /**
  * Determines whether a node may be ignored when deciding what comes last.
  *
@@ -56,6 +60,26 @@ function nextVisibleSibling(node: Node): Node | null {
   return current;
 }
 
+/**
+ * Determines whether only nested lists follow a node in a list item.
+ *
+ * @param node The node to inspect.
+ * @returns `true` when the node is in an `li` and every displayed sibling after it is a `ul` or `ol`, with at least one.
+ */
+function isFollowedOnlyByNestedLists(node: Node): boolean {
+  if (node.parentElement?.localName !== 'li') {
+    return false;
+  }
+  let found = false;
+  for (let current = nextVisibleSibling(node); current !== null; current = nextVisibleSibling(current)) {
+    if (!(current instanceof Element) || !NESTED_LIST_TAG_NAMES.has(current.localName)) {
+      return false;
+    }
+    found = true;
+  }
+  return found;
+}
+
 function visitEditableElements(parent: ParentNode, visitor: (element: Element) => void): void {
   for (const child of [...parent.children]) {
     if (OPAQUE_TAG_NAMES.has(child.localName)) {
@@ -68,7 +92,8 @@ function visitEditableElements(parent: ParentNode, visitor: (element: Element) =
 
 /**
  * Removes, from the copy, the empty inline elements and the lone trailing `br`
- * that do not change the display.
+ * that do not change the display. In a list item, a `br` that only nested lists
+ * follow counts as trailing.
  *
  * @param root The inverse-transformed copy whose editing artifacts are removed.
  */
@@ -104,9 +129,11 @@ export function removeEditingArtifacts(root: ParentNode): void {
     // height, so dropping it would make the empty line disappear. The same holds
     // when a br comes right before it: this br is what closes the line that one
     // opened. Only a trailing br that follows text or a known inline element can be
-    // dropped without losing a line. After a block or an unknown element it is kept,
-    // because it cannot be established that the display is unchanged.
-    if (followsInlineContent && next === null) {
+    // dropped without losing a line, and so can one that only nested lists follow in
+    // an item, such as the placeholder left behind when text is typed into the empty
+    // line of an item with a nested list. After a block or an unknown element it is
+    // kept, because it cannot be established that the display is unchanged.
+    if (followsInlineContent && (next === null || isFollowedOnlyByNestedLists(element))) {
       element.remove();
     }
   });

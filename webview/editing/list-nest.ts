@@ -16,9 +16,10 @@ import type { ListKind } from './list-structure';
 /**
  * Moves the target items together into the nested list of the previous item.
  *
- * If the last child of the previous item is a list of the same kind, they go to its end; otherwise a new list
- * of the same kind is created for them. An item's nested lists and block children move with it. When there is
- * no previous item (the first item, or one directly preceded by a handwritten list), nothing is rewritten.
+ * If the last child of the previous item is a list, they go to its end whatever its kind, and take the marker of
+ * that level as in Word and Google Docs; otherwise a new list of the same kind is created for them. An item's
+ * nested lists and block children move with it. When there is no previous item (the first item, or one directly
+ * preceded by a handwritten list), nothing is rewritten.
  *
  * @param items Consecutive items directly under one list, in document order.
  * @param progress The holder of whether the tree was changed. Set to true when items are moved.
@@ -34,7 +35,7 @@ export function indentItems(items: readonly Element[], progress: BlockRewritePro
   }
 
   progress.changed = true;
-  const nested = readTrailingList(previous, kind) ?? appendNewList(previous, kind);
+  const nested = readTrailingList(previous) ?? appendNewList(previous, kind);
   // Bare text and comments between items in handwritten HTML are carried along too. Left in the original list,
   // they would end up after the moved items.
   appendItems(collectContentNodes(first, last), nested);
@@ -106,7 +107,9 @@ function outdentToParentItem(
   moveItems(moved, outer, parentItem);
   let carried: ChildNode[] = [];
   if (following.some((node) => node instanceof Element && node.localName === 'li')) {
-    const nested = readTrailingList(last, kind) ?? appendNewList(last, kind);
+    // The following items keep their kind: they stay at their visual level, so their marker does not change.
+    const trailing = readTrailingList(last);
+    const nested = trailing !== undefined && readListKind(trailing) === kind ? trailing : appendNewList(last, kind);
     appendItems(following, nested);
   } else {
     // With no items after, no nested list is created; the content is carried to the end of the last item
@@ -189,18 +192,20 @@ function outdentFromNestedList(items: readonly Element[], progress: BlockRewrite
 }
 
 /**
- * Returns the last child of an item (ignoring whitespace) when it is a list of the given kind.
+ * Returns the last child of an item (ignoring whitespace) when it is a list.
+ *
+ * Pasting items into the middle of a line nests them one level below an item with this same step, so a pasted item
+ * goes where Tab would put it.
  *
  * @param item The item.
- * @param kind The list kind.
- * @returns The list that is the last child, or `undefined` when there is none.
+ * @returns The list that is the last child, of either kind, or `undefined` when there is none.
  */
-function readTrailingList(item: Element, kind: ListKind): Element | undefined {
+export function readTrailingList(item: Element): Element | undefined {
   for (let node = item.lastChild; node !== null; node = node.previousSibling) {
     if (node instanceof Text && isHtmlWhitespaceOnly(node.data)) {
       continue;
     }
-    return node instanceof Element && readListKind(node) === kind ? node : undefined;
+    return node instanceof Element && readListKind(node) !== undefined ? node : undefined;
   }
   return undefined;
 }
@@ -212,7 +217,7 @@ function readTrailingList(item: Element, kind: ListKind): Element | undefined {
  * @param kind The list kind.
  * @returns The appended list.
  */
-function appendNewList(item: Element, kind: ListKind): Element {
+export function appendNewList(item: Element, kind: ListKind): Element {
   const list = item.ownerDocument.createElement(LIST_KIND_TAG_NAME[kind]);
   appendBlock(list, item);
   return list;

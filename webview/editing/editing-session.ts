@@ -215,10 +215,12 @@ export class EditingSession {
    * guard applies the same way. Callers call this from inside an already-open edit attempt.
    *
    * @param range The range to delete.
+   * @param pureDelete Whether the delete is all the operation does, as in a cut. Content inserted after the delete
+   *   goes into the emptied line, so only a pure delete takes away an item whose whole line was selected.
    * @returns The target block after the deletion. `undefined` if one cannot be ensured.
    */
-  deleteRange(range: Range): Element | undefined {
-    return prepareTargetBlock(this.root, range, this.hooks);
+  deleteRange(range: Range, pureDelete = false): Element | undefined {
+    return prepareTargetBlock(this.root, range, this.hooks, pureDelete);
   }
 
   /**

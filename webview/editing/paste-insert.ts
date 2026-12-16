@@ -7,9 +7,24 @@ import { findStructurePlacement, findVisibleEdge } from './boundary-placement';
 import { findTrailingPreBreak, isAtBlockEnd, isAtBlockStart, placeCaret } from './caret';
 import type { SplitPreparation } from './editing-hooks';
 import { normalizeFormatElements } from './inline-normalize';
+import { moveOwnContent } from './list-delete';
+import { appendItems, moveItems } from './list-merge';
+import { appendNewList, readTrailingList } from './list-nest';
+import {
+  collectFollowingItems,
+  collectItemPath,
+  findFirstBlockChild,
+  readItemLine,
+  readListKind,
+} from './list-structure';
+import type { ListKind } from './list-structure';
 import { isPasteBlock } from './paste-placement';
 import type { PastePlacement } from './paste-placement';
 import { STRUCTURE_TAG_NAMES } from './structure-boundary';
+
+// Trailing whitespace of the text that ends an item line. It only laid out the source before a nested list that has
+// been taken out of the item.
+const TRAILING_WHITESPACE_PATTERN = /[\t\n\f\r ]+$/u;
 
 /**
  * Ports of fragment insertion.
@@ -51,6 +66,24 @@ type FragmentPlacement = Exclude<PastePlacement, { readonly kind: 'text' }>;
 
 /** Placements that insert blocks. */
 type BlockPlacement = Exclude<FragmentPlacement, { readonly kind: 'caret' | 'inlineCode' }>;
+
+/** A line of the pasted items. */
+interface PastedLine {
+  /** The item. Its nested lists have been taken out, as their items are lines of their own. */
+  readonly item: Element;
+  /** How many items of the fragment hold it. */
+  readonly depth: number;
+  /** The kind of the list that held it. */
+  readonly kind: ListKind;
+}
+
+/** An item that followed the caret, and its level before the paste. */
+interface FollowingItem {
+  readonly item: Element;
+  readonly level: number;
+  /** The kind of the list that held it. */
+  readonly kind: ListKind;
+}
 
 /**
  * Inserts the fragment into the editor root according to the placement and places the caret at the end of the
@@ -191,6 +224,9 @@ function insertInline(fragment: DocumentFragment, caret: Range, root: Element): 
  * Inserts a fragment containing blocks next to the current block, as items of the same list, or into a container,
  * normalizes the inserted blocks, and places the caret at the end of the last inserted block.
  *
+ * Items pasted into the middle of an item line are joined to the line instead, and the caret goes to the end of the
+ * pasted content.
+ *
  * @param fragment A fragment containing blocks.
  * @param placement The placement.
  * @param caret The caret range.
@@ -205,6 +241,13 @@ function insertBlocks(fragment: DocumentFragment, placement: BlockPlacement, car
   // normally does not return here.
   if (ports.prepareSplit(target, caret).kind === 'takenOver') {
     return;
+  }
+  if (placement.kind === 'listItem' && isInLineMiddle(placement.item, caret)) {
+    const lines = readPastedLines([...fragment.children]);
+    if (lines !== undefined) {
+      joinPastedLines(lines, placement.item, caret);
+      return;
+    }
   }
   const blocks = placement.kind === 'listItem' ? collectListItems(fragment) : [...fragment.children];
   if (placement.kind === 'container') {
@@ -301,6 +344,203 @@ function insertIntoContainer(blocks: readonly Element[], container: Element, car
  */
 function collectListItems(fragment: DocumentFragment): Element[] {
   return [...fragment.children].flatMap((list) => [...list.children].filter((child) => child.localName === 'li'));
+}
+
+/**
+ * Determines whether the caret is in the middle of the line of an item without block children.
+ *
+ * @param item The item.
+ * @param caret The caret range.
+ * @returns `true` when the item shows content both before and after the caret.
+ */
+function isInLineMiddle(item: Element, caret: Range): boolean {
+  return !isEmptyBlock(item) && !isAtBlockStart(caret, item) && !isAtBlockEnd(caret, item);
+}
+
+/**
+ * Reads the lines of the pasted items in document order, then takes the nested lists out of the items, as their items
+ * are lines of their own.
+ *
+ * An item without a line, whose nested list comes right at its start as in a copy that starts in a nested list, gives
+ * no line; its nested items go on at their own depth.
+ *
+ * @param lists The top-level lists of the fragment. They have only items as children.
+ * @returns The lines, or `undefined`, with the fragment left as it is, when there is no line or an item holds anything
+ *   but nested lists after its line.
+ */
+function readPastedLines(lists: readonly Element[]): PastedLine[] | undefined {
+  const lines: PastedLine[] = [];
+  const taken: ChildNode[] = [];
+  const emptied: Element[] = [];
+  const visit = (list: Element, depth: number): boolean => {
+    const kind = readListKind(list);
+    return kind !== undefined && [...list.children].every((item) => {
+      if (item.localName !== 'li') {
+        return false;
+      }
+      const rest = readNodesAfterLine(item);
+      const nested: Element[] = [];
+      for (const node of rest) {
+        if (node instanceof Element && readListKind(node) !== undefined) {
+          nested.push(node);
+        } else if (!isBlankText(node)) {
+          return false;
+        }
+      }
+      if (nested.length === 0 || !isLineless(item)) {
+        lines.push({ item, depth, kind });
+      }
+      if (rest.length > 0) {
+        taken.push(...rest);
+        emptied.push(item);
+      }
+      return nested.every((inner) => visit(inner, depth + 1));
+    });
+  };
+  if (!lists.every((list) => visit(list, 0)) || lines.length === 0) {
+    return undefined;
+  }
+  for (const node of taken) {
+    node.remove();
+  }
+  for (const item of emptied) {
+    trimLineEnd(item);
+  }
+  return lines;
+}
+
+/**
+ * Returns what an item holds after its line.
+ *
+ * @param item The item.
+ * @returns The nodes after the paragraph that is the line, or from the first block child on.
+ */
+function readNodesAfterLine(item: Element): ChildNode[] {
+  const line = readItemLine(item, false);
+  const nodes: ChildNode[] = [];
+  for (
+    let node = line.block === undefined ? findFirstBlockChild(item) ?? null : line.block.nextSibling;
+    node !== null;
+    node = node.nextSibling
+  ) {
+    nodes.push(node);
+  }
+  return nodes;
+}
+
+/**
+ * Determines whether a pasted item has no line: nothing but whitespace comes before its first block child, a list.
+ *
+ * @param item The item.
+ * @returns `true` for an item without a line.
+ */
+function isLineless(item: Element): boolean {
+  const first = findFirstBlockChild(item);
+  if (first === undefined || readListKind(first) === undefined) {
+    return false;
+  }
+  for (let node = item.firstChild; node !== null && node !== first; node = node.nextSibling) {
+    if (!isBlankText(node)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Removes the whitespace at the end of an item whose nested lists have been taken out.
+ *
+ * @param item The item.
+ */
+function trimLineEnd(item: Element): void {
+  for (let node = item.lastChild; node instanceof Text; node = item.lastChild) {
+    const data = node.data.replace(TRAILING_WHITESPACE_PATTERN, '');
+    if (data !== '') {
+      node.data = data;
+      return;
+    }
+    node.remove();
+  }
+}
+
+/**
+ * Pastes the lines of items into the middle of an item line, as Word and Google Docs do: the first line joins the text
+ * before the caret, the text after the caret joins the last line, and each line between keeps how many levels it was
+ * from the first line.
+ *
+ * A line goes no deeper than one level below the line before it, nor out of the outermost list, so no item is left
+ * without a line. The items that followed the caret inside the items the lines climb out of move after the last line,
+ * at their level or one level below the line before them when that is shallower.
+ *
+ * @param lines The pasted lines, in document order.
+ * @param item The item holding the caret. It has no block children.
+ * @param caret The caret, in the middle of the line of the item.
+ */
+function joinPastedLines(lines: readonly PastedLine[], item: Element, caret: Range): void {
+  const [first, ...rest] = lines;
+  if (first === undefined) {
+    return;
+  }
+  const path = collectItemPath(item);
+  let previous = path.length;
+  const placements = rest.map((line) => {
+    previous = Math.max(1, Math.min(path.length + line.depth - first.depth, previous + 1));
+    return { item: line.item, level: previous, kind: line.kind };
+  });
+  // Read before anything moves. The items after the deepest holder come first, which is their document order.
+  const lowest = Math.min(path.length, ...placements.map((placement) => placement.level));
+  const following = path.slice(lowest).reverse().flatMap((holder, index): FollowingItem[] => {
+    const kind = holder.parentElement === null ? undefined : readListKind(holder.parentElement);
+    return kind === undefined
+      ? []
+      : collectFollowingItems(holder).map((node) => ({ item: node, level: path.length - index, kind }));
+  });
+
+  const tail = extractSplitTail(caret, item, item.childNodes.length);
+  moveOwnContent(readItemLine(first.item, false).block ?? first.item, item);
+  let current = path;
+  const place = (node: Element, level: number, kind: ListKind): void => {
+    const target = Math.max(1, Math.min(level, current.length + 1));
+    const anchor = current[target - 1];
+    const holder = current.at(-1);
+    if (anchor === undefined) {
+      if (holder !== undefined) {
+        appendItems([node], readTrailingList(holder) ?? appendNewList(holder, kind));
+      }
+    } else if (anchor.parentElement !== null) {
+      moveItems([node], anchor.parentElement, anchor);
+    }
+    current = [...current.slice(0, target - 1), node];
+  };
+  for (const placement of placements) {
+    place(placement.item, placement.level, placement.kind);
+  }
+  const junction = appendToLine(placements.at(-1)?.item ?? item, tail);
+  for (const moved of following) {
+    place(moved.item, moved.level, moved.kind);
+  }
+  normalizeFormatElements([item, ...placements.map((placement) => placement.item)]);
+  placeCaret(junction.startContainer, junction.startOffset);
+}
+
+/**
+ * Appends inline content to the end of an item line, removing the placeholder of an empty line.
+ *
+ * @param item The item. It has no block children, apart from a paragraph that is its line.
+ * @param content The inline content.
+ * @returns A collapsed range where the content starts. It follows later changes to the tree.
+ */
+function appendToLine(item: Element, content: DocumentFragment): Range {
+  const container = readItemLine(item, false).block ?? item;
+  if (isEmptyBlock(container)) {
+    for (const placeholder of findDirectBreaks(container)) {
+      placeholder.remove();
+    }
+  }
+  const junction = container.ownerDocument.createRange();
+  junction.setStart(container, container.childNodes.length);
+  container.append(content);
+  return junction;
 }
 
 /**

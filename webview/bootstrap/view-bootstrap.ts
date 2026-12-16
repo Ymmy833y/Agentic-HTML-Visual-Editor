@@ -64,6 +64,7 @@ import { updateImage } from '../editing/image-edit';
 import { insertImage } from '../editing/image-insert';
 import type { ImageInsertPorts } from '../editing/image-insert';
 import { insertLink } from '../editing/link-insert';
+import { attachListReceivers } from '../editing/list-click';
 import { registerListRules } from '../editing/list-input-rule';
 import { PendingFormat } from '../editing/pending-format';
 import { registerPendingFormatRules } from '../editing/pending-format-rule';
@@ -1022,6 +1023,7 @@ function mountInitialDocument(message: InitializeMessage, view: Window, channel:
   // The receivers are attached regardless of whether a toolbar exists. The editor root stays the same
   // element even across a tree swap, so this only needs to happen once.
   attachDetailsReceivers(blockCommandPorts, target.root);
+  attachListReceivers(target.root);
 
   // The shortcut receiver is likewise attached only once, regardless of whether a toolbar exists. The shortcut
   // platform is decided only once, here, and never changes afterwards.
@@ -1273,7 +1275,7 @@ function mountInitialDocument(message: InitializeMessage, view: Window, channel:
     isComposing: () => readEditingSession()?.isComposing === true,
     isInputStopped: () => viewShell.inputStop.isStopped(),
     runCommandEdit: (kind, command) => readEditingSession()?.runCommandEdit(kind, command) ?? false,
-    deleteRange: (range) => readEditingSession()?.deleteRange(range),
+    deleteRange: (range, pureDelete) => readEditingSession()?.deleteRange(range, pureDelete),
     reportDiagnostic: (detail) => postDiagnostic(channel, detail),
   };
   attachClipboardCopy(target.root, clipboardCopyPorts);

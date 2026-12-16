@@ -83,6 +83,16 @@ describe('deciding input that goes through the range delete', () => {
 
     expect(needsRangeReplacement(createRange(item, 2, paragraph, 1), root)).toBe(false);
   });
+
+  it('returns true for a range from an item line into a nested item and false for a range between two items of the same list', () => {
+    const root = createRoot('<ul><li>ab<ul><li>cd</li><li>ef</li></ul></li></ul>');
+    const [outer, first, second] = [...root.querySelectorAll('li')].map((item) => readChildText(item, 0));
+
+    expect([
+      needsRangeReplacement(createRange(outer, 1, first, 1), root),
+      needsRangeReplacement(createRange(first, 1, second, 1), root),
+    ]).toEqual([true, false]);
+  });
 });
 
 describe('inserting characters after deleting the range', () => {
@@ -160,6 +170,17 @@ describe('collapsing a structure-crossing selection before a composition', () =>
     collapseStructureCrossingSelection(root, ignoreDiagnostic);
 
     expect([root.innerHTML, readSelectionEnds()]).toEqual([html, [text, 1, text, 1]]);
+  });
+
+  it('for a range from an item line into a nested item, collapses the selection to the start and leaves the tree unchanged', () => {
+    const html = '<ul><li>ab<ul><li>cd</li></ul></li></ul>';
+    const root = mountRoot(html);
+    const [outer, nested] = [...root.querySelectorAll('li')].map((item) => readChildText(item, 0));
+    select(createRange(outer, 1, nested, 1));
+
+    collapseStructureCrossingSelection(root, ignoreDiagnostic);
+
+    expect([root.innerHTML, readSelectionEnds()]).toEqual([html, [outer, 1, outer, 1]]);
   });
 
   it('for a range crossing no structure, changes neither the selection nor the tree even if the start is at a between-blocks position', () => {
