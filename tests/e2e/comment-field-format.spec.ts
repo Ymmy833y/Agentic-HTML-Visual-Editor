@@ -253,7 +253,7 @@ test.describe('Formatting in a comment field', () => {
     ]).toEqual([[true, true], '<p>run <code>npm</code></p>', 'true']);
   });
 
-  test('while the reply field has focus, only the sidebar, save, comment, copy and PDF items cannot be pressed, and pressing one neither closes the popup nor changes the tree; leaving the field makes them pressable again', async ({ page }) => {
+  test('while the reply field has focus with only a caret, only the sidebar, save, comment, copy, PDF and clear formatting items cannot be pressed, and pressing one neither closes the popup nor changes the tree; leaving the field makes them pressable again', async ({ page }) => {
     await openCommentEditor(page, HUMAN_COMMENT);
     await typeReply(page, 'abc');
     const before = await readBodyHtml(page);
@@ -266,9 +266,26 @@ test.describe('Formatting in a comment field', () => {
     await page.locator(toolbarItem(TOOLBAR_SLOT.comment)).click({ force: true });
 
     await expect(page.locator(POPUP)).toBeVisible();
-    expect([new Set(slots), await readBodyHtml(page)]).toEqual([new Set(FIELD_UNAVAILABLE_SLOTS), before]);
+    expect([new Set(slots), await readBodyHtml(page)])
+      .toEqual([new Set([...FIELD_UNAVAILABLE_SLOTS, TOOLBAR_SLOT.clearFormatting]), before]);
     await page.locator(RESOLVED).focus();
     await expect(page.locator(toolbarItem(TOOLBAR_SLOT.save))).toHaveAttribute('aria-disabled', 'false');
+  });
+
+  test('with only a caret in the reply field, clear formatting cannot be pressed; selecting text makes it pressable, and pressing it removes the format in the field', async ({ page }) => {
+    await openCommentEditor(page, HUMAN_COMMENT);
+    await typeReply(page, '');
+    await pressPrimaryShortcut(page, 'B');
+    await page.keyboard.type('ab');
+    const clear = page.locator(toolbarItem(TOOLBAR_SLOT.clearFormatting));
+    await expect(clear).toHaveAttribute('aria-disabled', 'true');
+    await selectBackward(page, 2);
+    await expect(clear).toHaveAttribute('aria-disabled', 'false');
+
+    await clear.click();
+
+    await expect(page.locator(POPUP)).toBeVisible();
+    expect(await page.locator(REPLY_FIELD).innerHTML()).toBe('<p>ab</p>');
   });
 
   test('moving the selection in the reply field onto and off bold text changes the pressed state of the bold item to match', async ({ page }) => {

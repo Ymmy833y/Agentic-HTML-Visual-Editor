@@ -1,3 +1,4 @@
+import { readSelectionRange } from '../editing/caret';
 import { runFormatOperation } from '../editing/format-command';
 import type { FormatCommandPorts } from '../editing/format-command';
 import { TOOLBAR_SLOT } from './toolbar-slots';
@@ -79,4 +80,20 @@ export function registerFormatButtons(toolbar: Toolbar, readPorts: () => FormatC
       },
     });
   }
+}
+
+/**
+ * Sends whether the clear formatting item can be pressed. It cannot while the selection in the editing area the items
+ * act on is only a caret, because clearing without a range does nothing.
+ *
+ * A selection outside the editing area leaves the item pressable: a press from the search panel or the sidebar first
+ * puts back the selection captured when focus left the area, and that may be a range.
+ *
+ * @param toolbar The toolbar. Nothing changes while the item is not registered.
+ * @param root The editing area the items act on: the comment field the user writes in, or else the editor root.
+ *   `undefined` before the mount.
+ */
+export function updateClearFormattingAvailability(toolbar: Toolbar, root: Element | undefined): void {
+  const range = root === undefined ? undefined : readSelectionRange(root);
+  toolbar.updateItemState(TOOLBAR_SLOT.clearFormatting, { disabled: range?.collapsed === true });
 }
