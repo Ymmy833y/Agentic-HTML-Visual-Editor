@@ -63,6 +63,7 @@ import { attachSelectAllKey } from '../editing/diagram-select-all';
 import { updateImage } from '../editing/image-edit';
 import { insertImage } from '../editing/image-insert';
 import type { ImageInsertPorts } from '../editing/image-insert';
+import { ImagePaste, registerImagePasteRule } from '../editing/image-paste';
 import { insertLink } from '../editing/link-insert';
 import { attachListReceivers } from '../editing/list-click';
 import { registerListRules } from '../editing/list-input-rule';
@@ -674,6 +675,9 @@ function applyDocumentText(text: string, target: MountTarget): UnopenableReason 
     target.resourceRootUri,
     (detail) => postDiagnostic(target.channel, detail),
   );
+  // The image paste rule is lost in the same way. It takes only a paste with neither an HTML form nor a text form, so
+  // it comes after the HTML paste rule.
+  registerImagePasteRule(nextEditingSession, imagePaste, createImageInsertPorts(target));
 
   editTransactionController = transactionController;
   deliveryFailureController = failureController;
@@ -826,19 +830,7 @@ function mountInitialDocument(message: InitializeMessage, view: Window, channel:
     }
     void openLinkDialog(linkDialogPorts);
   };
-  // The image ports are also read on every call for the same reason. Only the base URIs hold the values the
-  // mount resolves images with, as they are. A replacement uses the same mount target, so these values do
-  // not change.
-  const imageInsertPorts: ImageInsertPorts = {
-    readEditorRoot,
-    isComposing: () => readEditingSession()?.isComposing === true,
-    isInputStopped: () => viewShell.inputStop.isStopped(),
-    runCommandEdit: (kind, command) => readEditingSession()?.runCommandEdit(kind, command) ?? false,
-    deleteRange: (range) => readEditingSession()?.deleteRange(range),
-    reportDiagnostic: (detail) => postDiagnostic(channel, detail),
-    documentUri: target.documentUri,
-    resourceRootUri: target.resourceRootUri,
-  };
+  const imageInsertPorts = createImageInsertPorts(target);
   const imageDialogPorts: ImageDialogPorts = {
     readEditorRoot,
     isComposing: () => readEditingSession()?.isComposing === true,
@@ -1403,6 +1395,7 @@ function mountInitialDocument(message: InitializeMessage, view: Window, channel:
         isInputStopped: () => viewShell.inputStop.isStopped(),
         wasPopupClosedBy: (event) => viewShell.activation.wasClosedBy(event),
         readClipboardText: () => view.navigator.clipboard.readText(),
+        imagePaste,
         reportDiagnostic: (detail) => postDiagnostic(channel, detail),
       }));
     }
@@ -1656,6 +1649,11 @@ async function handleHostMessage(
       // No button is attached for an unopenable document, so this is dropped. Only the button's look changes and the
       // tree is left alone, so an input stop or a composition does not hold it back.
       codeBlockCopy?.showCopied();
+      return;
+    case HOST_TO_VIEW_MESSAGE_TYPE.pastedImageSaveResponse:
+      // An input stop or a composition at this moment is left to the insertion, which then inserts nothing and has the
+      // host tell the user.
+      imagePaste.handleResponse(message);
       return;
     case HOST_TO_VIEW_MESSAGE_TYPE.restoreCompleted:
       if (!readShell(view).overlay.dismiss(INPUT_STOP_REASON.restoreIncomplete)) {
@@ -1999,6 +1997,54 @@ const blockCommandPorts: BlockCommandPorts = {
     }
   },
 };
+
+/**
+ * The image paste. One per view, shared by the editor root and the comment fields, and not recreated on document
+ * replacement.
+ *
+ * The response comes through the one host channel of the view, so the requests of every editing area wait in the same
+ * place. A request is sent only after a paste, which comes after the first mount.
+ */
+const imagePaste = new ImagePaste({
+  sendRequest: (message) => {
+    const channel = mountTarget?.channel;
+    if (channel === undefined) {
+      throw new Error('No document is mounted.');
+    }
+    channel.post(message);
+  },
+  sendInsertFailure: (message) => {
+    const channel = mountTarget?.channel;
+    if (channel === undefined) {
+      throw new Error('No document is mounted.');
+    }
+    channel.post(message);
+  },
+  reportDiagnostic: (detail) => blockCommandPorts.reportDiagnostic(detail),
+});
+
+/**
+ * Creates the image insertion ports of the editor root.
+ *
+ * The image dialog and the image paste share them. The editing session and the input stop change from moment to
+ * moment, so the ports hold no values and read them on every call. Only the base URIs hold the values the mount
+ * resolves images with, as they are. A replacement uses the same mount target, so these values do not change.
+ *
+ * @param target The mount target.
+ * @returns The image insertion ports.
+ */
+function createImageInsertPorts(target: MountTarget): ImageInsertPorts {
+  return {
+    readEditorRoot,
+    isComposing: () => readEditingSession()?.isComposing === true,
+    isInputStopped: () => readShell(target.view).inputStop.isStopped(),
+    runCommandEdit: (kind, command) => readEditingSession()?.runCommandEdit(kind, command) ?? false,
+    deleteRange: (range) => readEditingSession()?.deleteRange(range),
+    reportDiagnostic: (detail) => postDiagnostic(target.channel, detail),
+    documentUri: target.documentUri,
+    resourceRootUri: target.resourceRootUri,
+  };
+}
 
 /**
  * The block command ports that act on the editing area the user writes in: the comment field, or else the editor root.

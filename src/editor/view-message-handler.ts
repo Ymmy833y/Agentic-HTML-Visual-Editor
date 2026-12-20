@@ -3,6 +3,7 @@ import {
   RESTORE_ACTION,
   VIEW_TO_HOST_MESSAGE_TYPE,
   discardUnhandledMessage,
+  isPastedImageType,
   parseCommentPopupWidth,
 } from '../../common/index';
 import type {
@@ -10,6 +11,7 @@ import type {
   CopyHtmlResponseMessage,
   HostToViewMessage,
   InitializeMessage,
+  PastedImageType,
   PdfExportResponseMessage,
   ResponseMessage,
   RestoreAction,
@@ -18,6 +20,7 @@ import type {
 } from '../../common/index';
 import type { ErrorReporter } from '../diagnostics/error-reporter';
 import type { ReceivedConflictsResolved } from '../save/save-coordinator';
+import { isPastedImageName } from '../clipboard/pasted-image';
 import { LINK_OPEN_FAILURE, formatLinkOpenFailure } from '../link/relative-link-opener';
 import { parseSidebarLayoutChange } from './sidebar-layout-store';
 
@@ -152,6 +155,28 @@ export interface ViewMessageContext {
    * @param text The code text, confirmed to be a string as required by the contract.
    */
   receiveCodeBlockCopyRequest(text: string): void;
+
+  /**
+   * Receives an image pasted into the view, to be saved next to the document.
+   *
+   * Whoever builds this receiver has already bound the target folder to the sender's document and the response to the
+   * sender's view.
+   *
+   * @param requestId The request ID to answer with, confirmed to be a string.
+   * @param imageType The image type, confirmed to be one of the pasted image types.
+   * @param data The image bytes as base64, confirmed to be a string.
+   */
+  receivePastedImageSaveRequest(requestId: string, imageType: PastedImageType, data: string): void;
+
+  /**
+   * Receives the name of a saved pasted image that the view could not insert, to be told to the user.
+   *
+   * Whoever builds this receiver has already bound the notification to the sender's document.
+   *
+   * @param source The path of the saved file relative to the document, confirmed to be a name the pasted image saver
+   * gives.
+   */
+  receivePastedImageInsertFailure(source: string): void;
 
   /**
    * Receives what the user changed in the sidebar layout of the view, to be shared by every file.
@@ -349,6 +374,42 @@ export async function handleViewMessage(
         return;
       }
       context.receiveCodeBlockCopyRequest(requestedText);
+      return;
+    }
+    case VIEW_TO_HOST_MESSAGE_TYPE.pastedImageSaveRequested: {
+      // The view can send any value at runtime. The image type picks the extension of the file written next to the
+      // document, so only a type in the contract may reach the saver; a request that cannot be answered is dropped.
+      const requestId: unknown = message.requestId;
+      const imageType: unknown = message.imageType;
+      const data: unknown = message.data;
+      if (typeof requestId !== 'string' || !isPastedImageType(imageType) || typeof data !== 'string') {
+        context.errorReporter.reportInternalError(
+          'Discarded a pasted image save request that does not match the contract: '
+            + `request ID ${typeof requestId}, image type ${String(imageType)}, data ${typeof data}`,
+        );
+        return;
+      }
+      context.receivePastedImageSaveRequest(requestId, imageType, data);
+      return;
+    }
+    case VIEW_TO_HOST_MESSAGE_TYPE.pastedImageInsertFailed: {
+      // The view can send any value at runtime, and the name goes into a notification, which renders
+      // `[text](command:...)` as a link that runs a command. Only a name the saver could have given may reach it.
+      const source: unknown = message.source;
+      if (typeof source !== 'string') {
+        context.errorReporter.reportInternalError(
+          `Discarded a pasted image insert failure whose name is not a string: ${typeof source}`,
+        );
+        return;
+      }
+      if (!isPastedImageName(source)) {
+        // Quoted so that a line break in the name cannot split the log line.
+        context.errorReporter.reportInternalError(
+          `Discarded a pasted image insert failure whose name the saver does not give: ${JSON.stringify(source)}`,
+        );
+        return;
+      }
+      context.receivePastedImageInsertFailure(source);
       return;
     }
     case VIEW_TO_HOST_MESSAGE_TYPE.sidebarLayoutChanged: {

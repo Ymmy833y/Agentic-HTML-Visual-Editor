@@ -70,6 +70,10 @@ interface Harness {
   readonly readPdfExportRequestCount: () => number;
   /** The arguments passed each time the code block copy request receiver was called. */
   readonly codeBlockCopyCalls: unknown[][];
+  /** The arguments passed each time the pasted image save request receiver was called. */
+  readonly pastedImageSaveCalls: unknown[][];
+  /** The arguments passed each time the pasted image insert failure receiver was called. */
+  readonly pastedImageInsertFailureCalls: unknown[][];
   /** The sidebar layout changes passed to the receiver, in the order received. */
   readonly sidebarLayouts: SidebarLayoutChange[];
   /** The comment popup widths passed to the receiver, in the order received. */
@@ -102,6 +106,8 @@ function createHarness(unreadable = false): Harness {
   const pdfExportResponses: PdfExportResponseMessage[] = [];
   let pdfExportRequestCount = 0;
   const codeBlockCopyCalls: unknown[][] = [];
+  const pastedImageSaveCalls: unknown[][] = [];
+  const pastedImageInsertFailureCalls: unknown[][] = [];
   const sidebarLayouts: SidebarLayoutChange[] = [];
   const commentPopupWidths: number[] = [];
   const reporter = new ErrorReporter(
@@ -136,6 +142,8 @@ function createHarness(unreadable = false): Harness {
     pdfExportResponses,
     readPdfExportRequestCount: () => pdfExportRequestCount,
     codeBlockCopyCalls,
+    pastedImageSaveCalls,
+    pastedImageInsertFailureCalls,
     sidebarLayouts,
     commentPopupWidths,
     context: {
@@ -183,6 +191,12 @@ function createHarness(unreadable = false): Harness {
       },
       receiveCodeBlockCopyRequest: (...args: unknown[]) => {
         codeBlockCopyCalls.push(args);
+      },
+      receivePastedImageSaveRequest: (...args: unknown[]) => {
+        pastedImageSaveCalls.push(args);
+      },
+      receivePastedImageInsertFailure: (...args: unknown[]) => {
+        pastedImageInsertFailureCalls.push(args);
       },
       receiveSidebarLayout: (change) => sidebarLayouts.push(change),
       receiveCommentPopupWidth: (width) => commentPopupWidths.push(width),
@@ -621,6 +635,91 @@ describe('the code block copy request', () => {
     await handleViewMessage(nonStringText, harness.context);
 
     expect([harness.codeBlockCopyCalls, harness.reporter.readInspection().logLines.length]).toEqual([[], 1]);
+  });
+});
+
+describe('the pasted image save request', () => {
+  it('passes the request ID, the image type and the data to the receiver exactly once and logs nothing', async () => {
+    const harness = createHarness();
+    // A field outside the contract is not passed on, so it can never choose where the image is written.
+    const message = {
+      type: VIEW_TO_HOST_MESSAGE_TYPE.pastedImageSaveRequested,
+      requestId: 'pastedImage-1',
+      imageType: 'image/png',
+      data: 'iVBORw0KGgo=',
+      name: '../elsewhere.png',
+    } as unknown as ViewToHostMessage;
+
+    await handleViewMessage(message, harness.context);
+
+    expect([harness.pastedImageSaveCalls, harness.reporter.readInspection().logLines]).toEqual([
+      [['pastedImage-1', 'image/png', 'iVBORw0KGgo=']],
+      [],
+    ]);
+  });
+
+  it('records one line without calling the receiver when the request ID or the data is not a string, or the image type is not accepted', async () => {
+    const harness = createHarness();
+    // The type requires strings and an accepted image type, but the view can send any value at runtime.
+    const malformed = [
+      { type: VIEW_TO_HOST_MESSAGE_TYPE.pastedImageSaveRequested, requestId: 1, imageType: 'image/png', data: 'AA==' },
+      { type: VIEW_TO_HOST_MESSAGE_TYPE.pastedImageSaveRequested, requestId: 'a', imageType: 'image/png', data: 1 },
+      { type: VIEW_TO_HOST_MESSAGE_TYPE.pastedImageSaveRequested, requestId: 'a', imageType: 'image/bmp', data: 'AA==' },
+      { type: VIEW_TO_HOST_MESSAGE_TYPE.pastedImageSaveRequested, requestId: 'a', imageType: 'toString', data: 'AA==' },
+    ] as unknown as ViewToHostMessage[];
+
+    for (const message of malformed) {
+      await handleViewMessage(message, harness.context);
+    }
+
+    expect([harness.pastedImageSaveCalls, harness.reporter.readInspection().logLines.length]).toEqual([[], 4]);
+  });
+});
+
+describe('the pasted image insert failure', () => {
+  it('passes the relative path to the receiver exactly once and logs nothing', async () => {
+    const harness = createHarness();
+
+    await handleViewMessage(
+      { type: VIEW_TO_HOST_MESSAGE_TYPE.pastedImageInsertFailed, source: 'image-1.png' },
+      harness.context,
+    );
+
+    expect([harness.pastedImageInsertFailureCalls, harness.reporter.readInspection().logLines]).toEqual([
+      [['image-1.png']],
+      [],
+    ]);
+  });
+
+  it('records one line without calling the receiver when the relative path is not a string', async () => {
+    const harness = createHarness();
+    // The type requires a string, but the view can send any value at runtime.
+    const nonStringSource = {
+      type: VIEW_TO_HOST_MESSAGE_TYPE.pastedImageInsertFailed,
+      source: 1,
+    } as unknown as ViewToHostMessage;
+
+    await handleViewMessage(nonStringSource, harness.context);
+
+    expect([harness.pastedImageInsertFailureCalls, harness.reporter.readInspection().logLines.length]).toEqual([
+      [],
+      1,
+    ]);
+  });
+
+  it('records one line each without calling the receiver when the name is not one the saver gives', async () => {
+    const harness = createHarness();
+    // A notification renders a command link, so a view that has been taken over could put one there.
+    const sources = ['[open](command:workbench.action.terminal.new)', '../image-1.png', 'photo.png'];
+
+    for (const source of sources) {
+      await handleViewMessage({ type: VIEW_TO_HOST_MESSAGE_TYPE.pastedImageInsertFailed, source }, harness.context);
+    }
+
+    expect([harness.pastedImageInsertFailureCalls, harness.reporter.readInspection().logLines.length]).toEqual([
+      [],
+      3,
+    ]);
   });
 });
 

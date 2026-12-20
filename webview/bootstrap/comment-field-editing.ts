@@ -22,6 +22,8 @@ import { registerHtmlPasteRule } from '../editing/html-paste-rule';
 import { updateImage } from '../editing/image-edit';
 import { insertImage } from '../editing/image-insert';
 import type { ImageInsertPorts } from '../editing/image-insert';
+import { registerImagePasteRule } from '../editing/image-paste';
+import type { ImagePaste } from '../editing/image-paste';
 import { insertLink } from '../editing/link-insert';
 import { attachListReceivers } from '../editing/list-click';
 import { registerListRules } from '../editing/list-input-rule';
@@ -110,6 +112,9 @@ export interface CommentFieldEditingDeps {
   /** Starts reading the text from the clipboard, for a plain text paste. */
   readClipboardText(): Promise<string>;
 
+  /** The image paste of the view. The responses to a field's requests reach it through the host channel of the view. */
+  readonly imagePaste: ImagePaste;
+
   /**
    * Records one diagnostic line for maintainers. Not used to notify the user.
    *
@@ -174,6 +179,16 @@ export function attachCommentFieldEditing(field: CommentField, deps: CommentFiel
     ensureTargetBlock: () => session.ensureTargetBlock(),
     reportDiagnostic,
   };
+  const imageInsertPorts: ImageInsertPorts = {
+    readEditorRoot: () => root,
+    isComposing,
+    isInputStopped,
+    runCommandEdit: (kind, command) => session.runCommandEdit(kind, command),
+    deleteRange: (range) => session.deleteRange(range),
+    reportDiagnostic,
+    documentUri: deps.documentUri,
+    resourceRootUri: deps.resourceRootUri,
+  };
   const runTableCommand = (operation: TableOperation, cell: Element): boolean =>
     runTableOperation(blockPorts, operation, cell);
 
@@ -188,6 +203,8 @@ export function attachCommentFieldEditing(field: CommentField, deps: CommentFiel
   registerCellEnterRule(session, blockPorts);
   registerPendingFormatRules(session, field.pending, formatPorts, reportDiagnostic);
   registerHtmlPasteRule(session, deps.documentUri, deps.resourceRootUri, reportDiagnostic);
+  // The image goes in at the selection in the field. A drop on the field becomes a paste, so a dropped image goes in too.
+  registerImagePasteRule(session, deps.imagePaste, imageInsertPorts);
 
   attachDetailsReceivers(blockPorts, root);
   attachListReceivers(root);
@@ -239,16 +256,6 @@ export function attachCommentFieldEditing(field: CommentField, deps: CommentFiel
     insertLink: (url) => insertLink(formatPorts, url),
     localizer: deps.localizer,
     reportDiagnostic,
-  };
-  const imageInsertPorts: ImageInsertPorts = {
-    readEditorRoot: () => root,
-    isComposing,
-    isInputStopped,
-    runCommandEdit: (kind, command) => session.runCommandEdit(kind, command),
-    deleteRange: (range) => session.deleteRange(range),
-    reportDiagnostic,
-    documentUri: deps.documentUri,
-    resourceRootUri: deps.resourceRootUri,
   };
   const imageDialogPorts: ImageDialogPorts = {
     readEditorRoot: () => root,

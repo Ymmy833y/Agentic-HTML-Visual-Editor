@@ -243,5 +243,7 @@
   "exportPdf.saveDialog.title": "PDF に書き出す",
   "exportPdf.saveDialog.filter": "PDF",
   "sidebar.acceptSelected": "選択を承認",
-  "sidebar.rejectSelected": "選択を却下"
+  "sidebar.rejectSelected": "選択を却下",
+  "imagePaste.failed.message": "貼り付けた画像を保存できなかったため、文書は変更されていません。",
+  "imagePaste.insertFailed.message": "貼り付けた画像を {name} として保存しましたが、挿入できなかったため、文書は変更されていません。"
 }

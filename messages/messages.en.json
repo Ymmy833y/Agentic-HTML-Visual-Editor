@@ -243,5 +243,7 @@
   "exportPdf.saveDialog.title": "Export as PDF",
   "exportPdf.saveDialog.filter": "PDF",
   "sidebar.acceptSelected": "Accept Selected",
-  "sidebar.rejectSelected": "Reject Selected"
+  "sidebar.rejectSelected": "Reject Selected",
+  "imagePaste.failed.message": "The pasted image could not be saved, so the document was left unchanged.",
+  "imagePaste.insertFailed.message": "The pasted image was saved as {name}, but it could not be inserted, so the document was left unchanged."
 }

@@ -19,6 +19,7 @@ import type { ToolbarSlot } from '../../webview/ui/toolbar-slots';
 import { FIELD_UNAVAILABLE_SLOTS } from '../../webview/ui/toolbar-state';
 import { TOOLTIP_ELEMENT_ID } from '../../webview/ui/tooltip';
 import { EDITOR_ROOT, paste, pressPrimaryShortcut, readBodyHtml, writeClipboard } from './helpers/editing';
+import { SAMPLE_PNG, dispatchFileInput, readPastedImageRequests } from './helpers/image-paste';
 import { FIXTURE_DIRECTORY_URL, PROBE_BUNDLE_PATH, getOutboundMessages, openWebviewHost, sendToWebview } from './helpers/page';
 
 // The view decides the primary modifier from userAgent, but the Desktop Chrome descriptor returns a Windows userAgent
@@ -448,6 +449,35 @@ test.describe('Formatting in a comment field', () => {
 
     expect([stopped, dropped, await page.locator(`${REPLY_FIELD} > p`).allTextContents()])
       .toEqual([true, 'bold', ['a', 'red bold!', 'b']]);
+  });
+
+  test('pasting only a PNG into the reply field and answering the request puts the image at the caret in the field and leaves the document body alone', async ({ page }) => {
+    await openCommentEditor(page, HUMAN_COMMENT);
+    await typeReply(page, 'ab');
+    await page.keyboard.press('ArrowLeft');
+    const body = await readBodyHtml(page);
+
+    await dispatchFileInput(page.locator(REPLY_FIELD), [SAMPLE_PNG]);
+    await expect.poll(() => readPastedImageRequests(page)).toHaveLength(1);
+    const [request] = await readPastedImageRequests(page);
+    await sendToWebview(page, {
+      type: HOST_TO_VIEW_MESSAGE_TYPE.pastedImageSaveResponse,
+      requestId: request?.requestId,
+      source: 'sample.png',
+    });
+
+    expect([await page.locator(REPLY_FIELD).innerHTML(), await readBodyHtml(page)])
+      .toEqual(['<p>a<img src="sample.png">b</p>', body]);
+  });
+
+  test('a drop on the reply field that carries only a PNG sends one pasted image save request', async ({ page }) => {
+    await openCommentEditor(page, HUMAN_COMMENT);
+    await typeReply(page, 'ab');
+
+    await dispatchFileInput(page.locator(REPLY_FIELD), [SAMPLE_PNG], {}, 'insertFromDrop');
+
+    await expect.poll(() => readPastedImageRequests(page)).toHaveLength(1);
+    expect((await readPastedImageRequests(page))[0]?.imageType).toBe('image/png');
   });
 
   test('choosing Heading 2 from Block Type in the reply field keeps the popup open and makes a heading, and Enter writes a reply with the heading in a template and shows it as a heading', async ({ page }) => {
