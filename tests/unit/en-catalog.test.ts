@@ -306,6 +306,15 @@ describe('English message resource', () => {
     ]).toEqual([17, true]);
   });
 
+  it('has an English message for each image paste key', () => {
+    const keys = MESSAGE_KEYS.filter((key) => key.startsWith('imagePaste.'));
+
+    expect([
+      keys,
+      keys.every((key) => typeof Reflect.get(englishMessages, key) === 'string'),
+    ]).toEqual([['imagePaste.failed.message', 'imagePaste.insertFailed.message'], true]);
+  });
+
   it('contains no keys that are not defined', () => {
     const definedKeys = new Set<string>(MESSAGE_KEYS);
     const extraKeys = Object.keys(englishMessages).filter((key) => !definedKeys.has(key));

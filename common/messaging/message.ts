@@ -27,6 +27,7 @@ export const HOST_TO_VIEW_MESSAGE_TYPE = {
   codeBlockCopySucceeded: 'codeBlockCopySucceeded',
   presentConflicts: 'presentConflicts',
   requestPdfExport: 'requestPdfExport',
+  pastedImageSaveResponse: 'pastedImageSaveResponse',
 } as const;
 
 /** Types of messages sent from the view to the host. */
@@ -56,6 +57,8 @@ export const VIEW_TO_HOST_MESSAGE_TYPE = {
   pdfExportResponse: 'pdfExportResponse',
   pdfExportRequested: 'pdfExportRequested',
   commentPopupWidthChanged: 'commentPopupWidthChanged',
+  pastedImageSaveRequested: 'pastedImageSaveRequested',
+  pastedImageInsertFailed: 'pastedImageInsertFailed',
 } as const;
 
 /** A message indicating that the view is ready to receive messages. */
@@ -648,6 +651,70 @@ export interface CommentPopupWidthChangedMessage {
   readonly width: number;
 }
 
+/**
+ * The image types a pasted image may have, each with the extension of the file it is saved to.
+ *
+ * The view takes only these from the clipboard, and the host names the file from this table alone, so a value the
+ * view sends cannot choose any other extension.
+ */
+export const PASTED_IMAGE_EXTENSIONS = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/gif': 'gif',
+  'image/webp': 'webp',
+} as const;
+
+/** The MIME type of a pasted image. */
+export type PastedImageType = keyof typeof PASTED_IMAGE_EXTENSIONS;
+
+/**
+ * Tells whether a value is the MIME type of an image that can be pasted.
+ *
+ * @param value The value to check. A message can hold any value at runtime.
+ * @returns Whether the value is one of the pasted image types.
+ */
+export function isPastedImageType(value: unknown): value is PastedImageType {
+  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(PASTED_IMAGE_EXTENSIONS, value);
+}
+
+/**
+ * View → host request that carries an image pasted from the clipboard, to be saved as a file next to the document.
+ *
+ * The view cannot write files, so it sends the bytes. Where the file goes and what it is called are decided by the
+ * host from the document of the panel that receives the request; the view only states the image type.
+ */
+export interface PastedImageSaveRequestedMessage extends RequestMessage {
+  readonly type: typeof VIEW_TO_HOST_MESSAGE_TYPE.pastedImageSaveRequested;
+  /** The MIME type of the image. It decides the extension of the saved file. */
+  readonly imageType: PastedImageType;
+  /** The bytes of the image file encoded as base64, for the same reason as the pages of a PDF export response. */
+  readonly data: string;
+}
+
+/**
+ * Host → view response to a pasted image save request. It goes only to the view that sent the request.
+ *
+ * A failed save is answered too, with `null`, so that the view can let go of the request. The host has already told
+ * the user why it failed.
+ */
+export interface PastedImageSaveResponseMessage extends ResponseMessage {
+  readonly type: typeof HOST_TO_VIEW_MESSAGE_TYPE.pastedImageSaveResponse;
+  /** The path of the saved file relative to the document, or `null` when the image could not be saved. */
+  readonly source: string | null;
+}
+
+/**
+ * View → host message, without a response, that a saved pasted image could not be inserted when its response
+ * arrived, for example because a save or a composition was in progress.
+ *
+ * The host tells the user and names the saved file, which stays where it was saved.
+ */
+export interface PastedImageInsertFailedMessage {
+  readonly type: typeof VIEW_TO_HOST_MESSAGE_TYPE.pastedImageInsertFailed;
+  /** The path of the saved file relative to the document, as the response carried it. */
+  readonly source: string;
+}
+
 /** The two sides of one conflict region, as the lines of the full document text (LF). */
 export interface ConflictSides {
   /** The lines from the file on disk. */
@@ -705,7 +772,8 @@ export type HostToViewMessage =
   | CopySucceededMessage
   | CodeBlockCopySucceededMessage
   | PresentConflictsMessage
-  | RequestPdfExportMessage;
+  | RequestPdfExportMessage
+  | PastedImageSaveResponseMessage;
 
 /**
  * Messages the view can send to the host.
@@ -734,4 +802,6 @@ export type ViewToHostMessage =
   | ConflictsResolvedMessage
   | PdfExportResponseMessage
   | PdfExportRequestedMessage
-  | CommentPopupWidthChangedMessage;
+  | CommentPopupWidthChangedMessage
+  | PastedImageSaveRequestedMessage
+  | PastedImageInsertFailedMessage;

@@ -244,6 +244,8 @@ export const MESSAGE_KEYS = [
   'exportPdf.saveDialog.filter',
   'sidebar.acceptSelected',
   'sidebar.rejectSelected',
+  'imagePaste.failed.message',
+  'imagePaste.insertFailed.message',
 ] as const;
 
 export type MessageKey = (typeof MESSAGE_KEYS)[number];

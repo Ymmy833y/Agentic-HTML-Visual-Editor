@@ -11,6 +11,13 @@ import {
   readRecord,
   writeClipboard,
 } from './helpers/editing';
+import {
+  SAMPLE_PNG,
+  dispatchFileInput,
+  readPastedImageInsertFailures,
+  readPastedImageRequests,
+} from './helpers/image-paste';
+import type { PastedFile } from './helpers/image-paste';
 import { FIXTURE_DIRECTORY_URL, PROBE_BUNDLE_PATH, getOutboundMessages, openWebviewHost, sendToWebview } from './helpers/page';
 
 // The view decides the primary modifier from userAgent, but the Desktop Chrome descriptor returns a Windows userAgent
@@ -34,6 +41,12 @@ const COMMENT_BODY = '<p>ab<comment id="c">cd<comment-body>note</comment-body></
 // A document URI in a directory other than the fixture's. Relative image paths point at the fixture images only when
 // resolved against it.
 const NESTED_DOCUMENT_URI = `${FIXTURE_DIRECTORY_URL}docs/page.html`;
+// A document URI in the fixture directory, next to the fixture images, as a pasted image is saved next to the document.
+const FIXTURE_DOCUMENT_URI = `${FIXTURE_DIRECTORY_URL}document.html`;
+
+// A PNG pasted after a case that must send no request. Its bytes differ from the sample's, so its request can be told
+// from one the case sent.
+const CONTROL_PNG: PastedFile = { name: 'image.png', type: 'image/png', base64: 'iVBORw0KGgo=' };
 
 // Clipboard HTML that Word writes for two list items. The root element declares Office namespaces, and comments mark
 // the extent of the fragment. Bullets are surrounded by the list conditional comment, and English parts go in spans with
@@ -265,6 +278,40 @@ async function countMessages(page: Page, type: string): Promise<number> {
   return messages.filter((message) => (
     typeof message === 'object' && message !== null && Reflect.get(message, 'type') === type
   )).length;
+}
+
+/**
+ * Waits for the one pasted image save request and answers it as the host would.
+ *
+ * The view handles a message from the host as it arrives, so the answer has been applied when this returns.
+ *
+ * @param page The page to operate on.
+ * @param source The relative path of the saved file, or `null` when it could not be saved.
+ */
+async function answerImageRequest(page: Page, source: string | null): Promise<void> {
+  await expect.poll(() => readPastedImageRequests(page)).toHaveLength(1);
+  const [request] = await readPastedImageRequests(page);
+  await sendToWebview(page, {
+    type: HOST_TO_VIEW_MESSAGE_TYPE.pastedImageSaveResponse,
+    requestId: request?.requestId,
+    source,
+  });
+}
+
+/**
+ * Pastes the control PNG at the caret, waits for its request, and returns the data of every request sent.
+ *
+ * The view reads pasted files in the order they were pasted, so a request an earlier paste sent arrives before the
+ * control's. Looking right after the earlier paste could pass before its file was read.
+ *
+ * @param page The page to operate on.
+ * @returns The data of each request, in the order sent.
+ */
+async function readRequestDataAfterControl(page: Page): Promise<string[]> {
+  await dispatchFileInput(page.locator(EDITOR_ROOT), [CONTROL_PNG]);
+  await expect.poll(async () => (await readPastedImageRequests(page)).some((request) => request.data === CONTROL_PNG.base64))
+    .toBe(true);
+  return (await readPastedImageRequests(page)).map((request) => request.data);
 }
 
 /**
@@ -1108,5 +1155,168 @@ test.describe('plain text paste', () => {
     await waitForClipboardRead(page);
 
     expect(await readBodyHtml(page)).toBe('<p>abcd</p>');
+  });
+});
+
+test.describe('pasting a clipboard image', () => {
+  test('a paste that carries only a PNG file sends one pasted image save request with image/png and the bytes as base64, and changes neither the tree nor the history', async ({ page }) => {
+    await openPasteEditor(page, '<p>ab</p>');
+    await placeCaretAt(page, at(PARAGRAPH, 1, 0));
+
+    const prevented = await dispatchFileInput(page.locator(EDITOR_ROOT), [SAMPLE_PNG]);
+
+    await expect.poll(() => readPastedImageRequests(page)).toHaveLength(1);
+    const [request] = await readPastedImageRequests(page);
+    expect([
+      prevented,
+      request?.imageType,
+      request?.data,
+      await readBodyHtml(page),
+      await countMessages(page, VIEW_TO_HOST_MESSAGE_TYPE.editTransaction),
+    ]).toEqual([true, 'image/png', SAMPLE_PNG.base64, '<p>ab</p>', 0]);
+  });
+
+  test('answering the request with sample.png puts <img src="sample.png"> at the caret, shows the image, and sends one edit transaction', async ({ page }) => {
+    await openPasteEditor(page, '<p>ab</p>', FIXTURE_DOCUMENT_URI, FIXTURE_DIRECTORY_URL);
+    await placeCaretAt(page, at(PARAGRAPH, 1, 0));
+    await dispatchFileInput(page.locator(EDITOR_ROOT), [SAMPLE_PNG]);
+
+    await answerImageRequest(page, 'sample.png');
+
+    await expect.poll(() => page.locator(`${PARAGRAPH} img`).evaluate((image: HTMLImageElement) => image.naturalWidth))
+      .toBeGreaterThan(0);
+    await expect.poll(() => countMessages(page, VIEW_TO_HOST_MESSAGE_TYPE.editTransaction)).toBe(1);
+    expect(await readBodyOutput(page)).toBe('<p>a<img src="sample.png">b</p>');
+  });
+
+  test('selecting part of a paragraph, pasting only a PNG and answering the request replaces the range with the image', async ({ page }) => {
+    await openPasteEditor(page, '<p>abcd</p>');
+    await selectRange(page, at(PARAGRAPH, 1, 0), at(PARAGRAPH, 3, 0));
+    await dispatchFileInput(page.locator(EDITOR_ROOT), [SAMPLE_PNG]);
+
+    await answerImageRequest(page, 'sample.png');
+
+    expect(await readBodyHtml(page)).toBe('<p>a<img src="sample.png">d</p>');
+  });
+
+  test('writing a PNG to the clipboard and pressing primary modifier+V sends one pasted image save request with image/png', async ({ page }) => {
+    await openPasteEditor(page, '<p>ab</p>');
+    await placeCaretAt(page, at(PARAGRAPH, 1, 0));
+    await page.evaluate(async (base64) => {
+      const bytes = Uint8Array.from(atob(base64), (character) => character.charCodeAt(0));
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': new Blob([bytes], { type: 'image/png' }) })]);
+    }, SAMPLE_PNG.base64);
+
+    await pressPrimaryShortcut(page, 'V');
+
+    await expect.poll(() => readPastedImageRequests(page)).toHaveLength(1);
+    const [request] = await readPastedImageRequests(page);
+    // The browser may encode the image on the clipboard again, so only the type and the presence of bytes are compared.
+    expect([request?.imageType, (request?.data.length ?? 0) > 0, await readBodyHtml(page)])
+      .toEqual(['image/png', true, '<p>ab</p>']);
+  });
+
+  test('a paste that carries a PNG and a text form inserts the text and sends no request', async ({ page }) => {
+    await openPasteEditor(page, '<p>ab</p>');
+    await placeCaretAt(page, at(PARAGRAPH, 1, 0));
+
+    await dispatchFileInput(page.locator(EDITOR_ROOT), [SAMPLE_PNG], { 'text/plain': 'X' });
+
+    expect([await readBodyHtml(page), await readRequestDataAfterControl(page)]).toEqual(['<p>aXb</p>', [CONTROL_PNG.base64]]);
+  });
+
+  test('a paste that carries a PNG and an HTML form inserts the HTML and sends no request', async ({ page }) => {
+    await openPasteEditor(page, '<p>ab</p>');
+    await placeCaretAt(page, at(PARAGRAPH, 1, 0));
+
+    await dispatchFileInput(page.locator(EDITOR_ROOT), [SAMPLE_PNG], { 'text/html': '<b>X</b>' });
+
+    expect([await readBodyHtml(page), await readRequestDataAfterControl(page)])
+      .toEqual(['<p>a<b>X</b>b</p>', [CONTROL_PNG.base64]]);
+  });
+
+  test('a paste that carries only a BMP file sends no request and leaves the tree as it was', async ({ page }) => {
+    await openPasteEditor(page, '<p>ab</p>');
+    await placeCaretAt(page, at(PARAGRAPH, 1, 0));
+
+    await dispatchFileInput(page.locator(EDITOR_ROOT), [{ name: 'image.bmp', type: 'image/bmp', base64: 'Qk0=' }]);
+
+    expect([await readBodyHtml(page), await readRequestDataAfterControl(page)]).toEqual(['<p>ab</p>', [CONTROL_PNG.base64]]);
+  });
+
+  test('pasting only a PNG with the caret in a code block sends no request', async ({ page }) => {
+    await openPasteEditor(page, '<pre><code>ab</code></pre>\n<p>cd</p>');
+    await placeCaretAt(page, at(`${EDITOR_ROOT} code`, 1, 0));
+
+    await dispatchFileInput(page.locator(EDITOR_ROOT), [SAMPLE_PNG]);
+    const html = await readBodyHtml(page);
+    await placeCaretAt(page, at(PARAGRAPH, 1, 0));
+
+    expect([html, await readRequestDataAfterControl(page)])
+      .toEqual(['<pre><code>ab</code></pre>\n<p>cd</p>', [CONTROL_PNG.base64]]);
+  });
+
+  test('answering the request with null inserts nothing', async ({ page }) => {
+    await openPasteEditor(page, '<p>ab</p>');
+    await placeCaretAt(page, at(PARAGRAPH, 1, 0));
+    await dispatchFileInput(page.locator(EDITOR_ROOT), [SAMPLE_PNG]);
+
+    await answerImageRequest(page, null);
+
+    expect([await readBodyHtml(page), await countMessages(page, VIEW_TO_HOST_MESSAGE_TYPE.editTransaction)])
+      .toEqual(['<p>ab</p>', 0]);
+  });
+
+  test('answering the request with sample.png after a save round trip stopped input inserts nothing and sends one insert failure with sample.png', async ({ page }) => {
+    await openPasteEditor(page, '<p>ab</p>');
+    await placeCaretAt(page, at(PARAGRAPH, 1, 0));
+    await dispatchFileInput(page.locator(EDITOR_ROOT), [SAMPLE_PNG]);
+    await expect.poll(() => readPastedImageRequests(page)).toHaveLength(1);
+    await sendToWebview(page, { type: HOST_TO_VIEW_MESSAGE_TYPE.requestBodyOutput, requestId: 'image-stop' });
+    await expect(page.locator(EDITOR_ROOT)).toHaveAttribute('contenteditable', 'false');
+
+    await answerImageRequest(page, 'sample.png');
+
+    await expect.poll(() => readPastedImageInsertFailures(page))
+      .toEqual([{ type: VIEW_TO_HOST_MESSAGE_TYPE.pastedImageInsertFailed, source: 'sample.png' }]);
+    expect(await readBodyHtml(page)).toBe('<p>ab</p>');
+  });
+
+  test('answering the request with sample.png during an IME composition leaves the composed tree and sends one insert failure with sample.png', async ({ page }) => {
+    await openPasteEditor(page, '<p>ab</p>');
+    await placeCaretAt(page, at(PARAGRAPH, 1, 0));
+    await dispatchFileInput(page.locator(EDITOR_ROOT), [SAMPLE_PNG]);
+    await expect.poll(() => readPastedImageRequests(page)).toHaveLength(1);
+    await startComposition(page);
+    const composed = await readBodyHtml(page);
+
+    await answerImageRequest(page, 'sample.png');
+
+    await expect.poll(() => readPastedImageInsertFailures(page))
+      .toEqual([{ type: VIEW_TO_HOST_MESSAGE_TYPE.pastedImageInsertFailed, source: 'sample.png' }]);
+    expect(await readBodyHtml(page)).toBe(composed);
+  });
+
+  test('typing after moving the caret before the answer keeps the typed text, and the image goes where the caret is when the answer arrives', async ({ page }) => {
+    await openPasteEditor(page, '<p>abcd</p>');
+    await placeCaretAt(page, at(PARAGRAPH, 1, 0));
+    await dispatchFileInput(page.locator(EDITOR_ROOT), [SAMPLE_PNG]);
+    await expect.poll(() => readPastedImageRequests(page)).toHaveLength(1);
+    await placeCaretAt(page, at(PARAGRAPH, 3, 0));
+    await page.keyboard.type('X');
+
+    await answerImageRequest(page, 'sample.png');
+
+    expect(await readBodyHtml(page)).toBe('<p>abcX<img src="sample.png">d</p>');
+  });
+
+  test('after replacing the document, pasting only a PNG still sends a request', async ({ page }) => {
+    await openPasteEditor(page, '<p>xyz</p>');
+    await replaceDocument(page, '<p>abcd</p>');
+    await placeCaretAt(page, at(PARAGRAPH, 2, 0));
+
+    await dispatchFileInput(page.locator(EDITOR_ROOT), [SAMPLE_PNG]);
+
+    await expect.poll(() => readPastedImageRequests(page)).toHaveLength(1);
   });
 });
