@@ -772,6 +772,16 @@ test.describe('opening and moving to the search field', () => {
       .toEqual(['<p>a<strong>bcd</strong>ef</p>', true]);
   });
 
+  test('after selecting a range and pressing Ctrl+F, pressing the toolbar clear formatting item with a pointer while the search field has focus removes the format of the range', async ({ page }) => {
+    await openSearchEditor(page, '<p>a<strong>bcd</strong>ef</p>');
+    await selectText(page, `${EDITOR_ROOT} strong`, 0, 3);
+    await openSearch(page);
+
+    await page.locator(`${TOOLBAR} [data-slot="${TOOLBAR_SLOT.clearFormatting}"] > button`).click();
+
+    expect([await readBodyHtml(page), await page.locator(PANEL).isVisible()]).toEqual(['<p>abcdef</p>', true]);
+  });
+
   test('opening the table picker while the search field has focus and inserting a table from its input puts the table at the caret position before Ctrl+F', async ({ page }) => {
     await openSearchEditor(page, '<p>ab</p><p>cd</p>');
     await placeCaret(page, `${EDITOR_ROOT} p:nth-of-type(2)`, 2);

@@ -503,6 +503,33 @@ test.describe('links and clearing', () => {
     expect(await readBodyHtml(page)).toBe(`\n<ul>\n<li dir="ltr" style="${PASTED_COLOR_STYLE}" aria-level="1">\n`
       + `<p dir="ltr" role="presentation">Act<span style="${PASTED_SPAN_STYLE}">ion</span></p>\n</li>\n</ul>\n`);
   });
+
+  test('disables clear formatting while the selection is only a caret, and enables it while a range is selected', async ({ page }) => {
+    await openEditor(page, BODY);
+    await focusEditor(page);
+    const clear = page.locator(`${TOOLBAR} [data-slot="${TOOLBAR_SLOT.clearFormatting}"] button`);
+
+    await placeCaret(page, { selector: `${EDITOR_ROOT} p`, childIndex: 0, offset: 2 });
+    await expect(clear).toHaveAttribute('aria-disabled', 'true');
+    await selectInParagraph(page, 1, 3);
+    await expect(clear).toHaveAttribute('aria-disabled', 'false');
+    await placeCaret(page, { selector: `${EDITOR_ROOT} p`, childIndex: 0, offset: 2 });
+
+    await expect(clear).toHaveAttribute('aria-disabled', 'true');
+  });
+
+  test('leaves the body unchanged and clear formatting disabled when Ctrl+\\ is pressed with only a caret', async ({ page }) => {
+    await openEditor(page, '\n<p>a<strong>bc</strong>d</p>\n');
+    await focusEditor(page);
+    await placeCaret(page, { selector: `${EDITOR_ROOT} strong`, childIndex: 0, offset: 1 });
+    const clear = page.locator(`${TOOLBAR} [data-slot="${TOOLBAR_SLOT.clearFormatting}"] button`);
+    await expect(clear).toHaveAttribute('aria-disabled', 'true');
+
+    await pressPrimaryShortcut(page, 'Backslash');
+
+    await expect(clear).toHaveAttribute('aria-disabled', 'true');
+    expect(await readBodyHtml(page)).toBe('\n<p>a<strong>bc</strong>d</p>\n');
+  });
 });
 
 test.describe('format element normalization and the output', () => {

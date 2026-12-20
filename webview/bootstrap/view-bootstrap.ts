@@ -137,7 +137,7 @@ import { DIAGRAM_ZOOM_ELEMENT_ID, attachDiagramZoom } from '../ui/diagram-zoom';
 import type { DiagramZoom } from '../ui/diagram-zoom';
 import { labelEditorRoot } from '../ui/editor-root-label';
 import { EditorReturn } from '../ui/editor-return';
-import { registerFormatButtons } from '../ui/format-buttons';
+import { registerFormatButtons, updateClearFormattingAvailability } from '../ui/format-buttons';
 import { openImageDialog, openImageEditDialog } from '../ui/image-dialog';
 import type { ImageDialogPorts } from '../ui/image-dialog';
 import { attachImageClick, registerImageButton } from '../ui/image-items';
@@ -999,6 +999,7 @@ function mountInitialDocument(message: InitializeMessage, view: Window, channel:
       readFieldState: () => readActiveField()?.readCaretState(),
       reflect: (state) => {
         reflectToolbarState({ toolbar: attached, blockTypeMenu: menu, localizer }, state);
+        updateClearFormattingAvailability(attached, readActiveRoot());
         // While the user writes in a comment field, the items act on the field, except those that cannot.
         reflectFieldAvailability(
           attached,
