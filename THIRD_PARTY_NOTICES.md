@@ -3265,7 +3265,7 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
   defined by the Mozilla Public License, v. 2.0.
 ```
 
-## es-toolkit 1.52.0
+## es-toolkit 1.54.0
 
 License: MIT
 
