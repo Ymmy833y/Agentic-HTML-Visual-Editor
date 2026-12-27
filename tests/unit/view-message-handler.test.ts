@@ -74,6 +74,8 @@ interface Harness {
   readonly pastedImageSaveCalls: unknown[][];
   /** The arguments passed each time the pasted image insert failure receiver was called. */
   readonly pastedImageInsertFailureCalls: unknown[][];
+  /** The arguments passed each time the image file pick request receiver was called. */
+  readonly imageFilePickCalls: unknown[][];
   /** The sidebar layout changes passed to the receiver, in the order received. */
   readonly sidebarLayouts: SidebarLayoutChange[];
   /** The comment popup widths passed to the receiver, in the order received. */
@@ -108,6 +110,7 @@ function createHarness(unreadable = false): Harness {
   const codeBlockCopyCalls: unknown[][] = [];
   const pastedImageSaveCalls: unknown[][] = [];
   const pastedImageInsertFailureCalls: unknown[][] = [];
+  const imageFilePickCalls: unknown[][] = [];
   const sidebarLayouts: SidebarLayoutChange[] = [];
   const commentPopupWidths: number[] = [];
   const reporter = new ErrorReporter(
@@ -144,6 +147,7 @@ function createHarness(unreadable = false): Harness {
     codeBlockCopyCalls,
     pastedImageSaveCalls,
     pastedImageInsertFailureCalls,
+    imageFilePickCalls,
     sidebarLayouts,
     commentPopupWidths,
     context: {
@@ -197,6 +201,9 @@ function createHarness(unreadable = false): Harness {
       },
       receivePastedImageInsertFailure: (...args: unknown[]) => {
         pastedImageInsertFailureCalls.push(args);
+      },
+      receiveImageFilePickRequest: (...args: unknown[]) => {
+        imageFilePickCalls.push(args);
       },
       receiveSidebarLayout: (change) => sidebarLayouts.push(change),
       receiveCommentPopupWidth: (width) => commentPopupWidths.push(width),
@@ -720,6 +727,38 @@ describe('the pasted image insert failure', () => {
       [],
       3,
     ]);
+  });
+});
+
+describe('the image file pick request', () => {
+  it('passes only the request ID to the receiver exactly once and logs nothing', async () => {
+    const harness = createHarness();
+    // A field outside the contract is not passed on, so it can never choose where the picker opens.
+    const pick = {
+      type: VIEW_TO_HOST_MESSAGE_TYPE.imageFilePickRequested,
+      requestId: 'imageFilePick-1',
+      folder: 'file:///elsewhere',
+    } as unknown as ViewToHostMessage;
+
+    await handleViewMessage(pick, harness.context);
+
+    expect([harness.imageFilePickCalls, harness.reporter.readInspection().logLines]).toEqual([
+      [['imageFilePick-1']],
+      [],
+    ]);
+  });
+
+  it('records one line without calling the receiver when the request ID is not a string', async () => {
+    const harness = createHarness();
+    // The type requires a string, but the view can send any value at runtime.
+    const malformed = {
+      type: VIEW_TO_HOST_MESSAGE_TYPE.imageFilePickRequested,
+      requestId: 1,
+    } as unknown as ViewToHostMessage;
+
+    await handleViewMessage(malformed, harness.context);
+
+    expect([harness.imageFilePickCalls, harness.reporter.readInspection().logLines.length]).toEqual([[], 1]);
   });
 });
 

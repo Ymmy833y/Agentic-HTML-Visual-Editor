@@ -2268,6 +2268,21 @@ body:has(#editor-overlay .conflict-resolution) :is(#action-dialog, #action-dialo
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238b949e' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect width='18' height='18' x='3' y='3' rx='2'/%3E%3Ccircle cx='9' cy='9' r='2'/%3E%3Cpath d='m21 15-3.09-3.09a2 2 0 0 0-2.82 0L6 21'/%3E%3C/svg%3E");
 }
 
+/* A field with an action, such as browsing for the image source: the action's button sits on the right of the field,
+   level with it at the bottom of the row, and as tall as the field. The class names match the ones in
+   action-dialog.ts. */
+#action-dialog .action-dialog-field-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 0.5em;
+}
+
+#action-dialog .action-dialog-field-action {
+  padding-block: 0.62em;
+  white-space: nowrap;
+}
+
 /* A multi-line field, used for source text. A few lines of height and a monospaced face, because it holds code. It fills
    the width of the dialog and can be resized only vertically, so it never overflows the dialog. */
 #action-dialog textarea {

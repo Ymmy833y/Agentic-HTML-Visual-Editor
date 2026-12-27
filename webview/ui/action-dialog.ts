@@ -28,6 +28,11 @@ const CONFIRMATION_ELEMENT_ID = `${ACTION_DIALOG_ELEMENT_ID}-confirmation`;
 const ACTIONS_CLASS = `${ACTION_DIALOG_ELEMENT_ID}-actions`;
 const EXTRA_ACTION_CLASS = `${ACTION_DIALOG_ELEMENT_ID}-extra`;
 
+// The classes of the row that holds a field with an action and of the action's button. Kept identical to the spellings
+// in the stylesheet, which puts the button on the right of the field.
+const FIELD_ROW_CLASS = `${ACTION_DIALOG_ELEMENT_ID}-field-row`;
+const FIELD_ACTION_CLASS = `${ACTION_DIALOG_ELEMENT_ID}-field-action`;
+
 // The keys the dialog handles itself while shown. They are not looked up even if a registered shortcut has the same
 // key (Shift+Tab also has the key value Tab).
 const HANDLED_KEYS: ReadonlySet<string> = new Set(['Enter', 'Escape', 'Tab']);
@@ -53,6 +58,30 @@ export interface ActionDialogField {
    * says neither.
    */
   readonly required?: boolean;
+  /** An action offered by a button next to the field, such as browsing for a file. Left out for a field without one. */
+  readonly action?: ActionDialogFieldAction;
+}
+
+/**
+ * What a field action brings back: a value for the field, a reason to show instead, or `undefined` to change nothing.
+ */
+export type ActionDialogFieldActionResult =
+  | { readonly value: string }
+  | { readonly rejection: string }
+  | undefined;
+
+/** An action offered by a button next to one input field. */
+export interface ActionDialogFieldAction {
+  /** The resolved label of the button. */
+  readonly label: string;
+
+  /**
+   * Runs the action, with focus already on the field. While it runs, presses of the button are ignored and Enter in a
+   * field does not confirm. A result that comes back after the dialog closed is dropped.
+   *
+   * @returns Resolves with what the action brings back. Must not reject.
+   */
+  run(): Promise<ActionDialogFieldActionResult>;
 }
 
 /** The resolved texts of the badge that tells whether a field is required. */
@@ -181,13 +210,18 @@ interface OpenRequest {
 /**
  * Presents the spec received from a caller with one common appearance, and returns the result
  * exactly once: Enter confirms, Esc and a press on the backdrop cancel. However, Enter while a button has focus presses that
- * button, and Esc while focus is inside the overlay does not cancel.
+ * button, Enter in a field while a field action runs does nothing, and Esc while focus is inside the overlay does not
+ * cancel.
  *
  * Exactly one is created per view, and only one dialog is open at a time. It is presented in its
  * own element and does not go through the overlay presenter.
  */
 export class ActionDialogPresenter {
   private request: OpenRequest | undefined;
+
+  // The open requests whose field action is running. A request closes for good, so a later dialog is never held up by
+  // an action that ran in an earlier one.
+  private readonly runningFieldActions = new WeakSet<OpenRequest>();
 
   private readonly onKeyDown = (event: KeyboardEvent): void => {
     if (this.request === undefined || event.isComposing) {
@@ -208,6 +242,11 @@ export class ActionDialogPresenter {
         return;
       }
       event.preventDefault();
+      if (this.runningFieldActions.has(this.request)) {
+        // Pressing the action's button took focus to the field, so the same Enter held down, or pressed twice, comes
+        // here. Confirming would take the value the field had before the action.
+        return;
+      }
       this.confirm();
       return;
     }
@@ -357,6 +396,48 @@ export class ActionDialogPresenter {
   }
 
   /**
+   * Runs the action of a field on a press of its button, and applies what it brings back.
+   *
+   * A value replaces the field's value, clears the reason shown, and takes focus back to the field if it moved elsewhere
+   * in the dialog meanwhile, so that Enter confirms next. A reason is shown in place of the earlier one and leaves the
+   * field as it was. The result is applied only to the same request that was open when the action started.
+   *
+   * @param action The field's action.
+   * @param input The field.
+   */
+  private runFieldAction(action: ActionDialogFieldAction, input: FieldElement): void {
+    const request = this.request;
+    if (request === undefined) {
+      return;
+    }
+    // The action can open a picker outside the view, and focus then comes back to the element that had it last. From the
+    // button, the next Enter would open the picker again instead of confirming.
+    input.focus();
+    if (this.runningFieldActions.has(request)) {
+      return;
+    }
+
+    this.runningFieldActions.add(request);
+    void action.run().then((result) => {
+      this.runningFieldActions.delete(request);
+      if (this.request !== request || result === undefined) {
+        return;
+      }
+      if ('rejection' in result) {
+        request.rejection.textContent = result.rejection;
+        return;
+      }
+      input.value = result.value;
+      request.rejection.textContent = '';
+      // Focus elsewhere, such as on an overlay that came up meanwhile, is left where it is.
+      const active = this.view.document.activeElement;
+      if (active !== null && request.element.contains(active)) {
+        input.focus();
+      }
+    });
+  }
+
+  /**
    * Builds the elements from the spec and places them.
    *
    * @param spec The dialog's spec.
@@ -416,7 +497,22 @@ export class ActionDialogPresenter {
         label.dataset.requirementLabel = field.required ? spec.requirementLabels.required : spec.requirementLabels.optional;
       }
       label.append(input);
-      element.append(label);
+      if (field.action === undefined) {
+        element.append(label);
+        return input;
+      }
+      // The button sits outside the label, so that the field's name stays the label alone, and right after the field,
+      // so that Tab reaches it next.
+      const action = field.action;
+      const actionButton = document.createElement('button');
+      actionButton.type = 'button';
+      actionButton.className = FIELD_ACTION_CLASS;
+      actionButton.textContent = action.label;
+      actionButton.addEventListener('click', () => this.runFieldAction(action, input));
+      const row = document.createElement('div');
+      row.className = FIELD_ROW_CLASS;
+      row.append(label, actionButton);
+      element.append(row);
       return input;
     });
 

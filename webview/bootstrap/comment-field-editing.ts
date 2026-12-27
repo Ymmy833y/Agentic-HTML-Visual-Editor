@@ -47,6 +47,7 @@ import type { DiagramZoom } from '../ui/diagram-zoom';
 import type { EditorReturn } from '../ui/editor-return';
 import { openImageDialog, openImageEditDialog } from '../ui/image-dialog';
 import type { ImageDialogPorts } from '../ui/image-dialog';
+import type { ImageFilePicker } from '../ui/image-file-picker';
 import { attachImageClick } from '../ui/image-items';
 import { openLinkDialog } from '../ui/link-dialog';
 import type { LinkDialogPorts } from '../ui/link-dialog';
@@ -114,6 +115,12 @@ export interface CommentFieldEditingDeps {
 
   /** The image paste of the view. The responses to a field's requests reach it through the host channel of the view. */
   readonly imagePaste: ImagePaste;
+
+  /**
+   * The image file picker of the view, for the browse button of the image dialogs opened from a field. `undefined` when
+   * no image file can be picked for the document.
+   */
+  readonly imageFilePicker: ImageFilePicker | undefined;
 
   /**
    * Records one diagnostic line for maintainers. Not used to notify the user.
@@ -257,6 +264,7 @@ export function attachCommentFieldEditing(field: CommentField, deps: CommentFiel
     localizer: deps.localizer,
     reportDiagnostic,
   };
+  const { imageFilePicker } = deps;
   const imageDialogPorts: ImageDialogPorts = {
     readEditorRoot: () => root,
     isComposing,
@@ -264,6 +272,7 @@ export function attachCommentFieldEditing(field: CommentField, deps: CommentFiel
     openDialog,
     insertImage: (values) => insertImage(imageInsertPorts, values),
     updateImage: (image, values, current) => updateImage(imageInsertPorts, image, values, current),
+    pickImageFile: imageFilePicker === undefined ? undefined : () => imageFilePicker.pick(),
     localizer: deps.localizer,
     reportDiagnostic,
   };

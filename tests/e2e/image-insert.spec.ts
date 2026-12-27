@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import type { Page } from '@playwright/test';
+import type { Frame, Page } from '@playwright/test';
 
 import {
   EDITOR_ROOT_ELEMENT_ID,
@@ -7,18 +7,22 @@ import {
   MESSAGE_CATALOG_ELEMENT_ID,
   VIEW_TO_HOST_MESSAGE_TYPE,
 } from '../../common/index';
+import type { InitializeMessage } from '../../common/index';
 import englishMessages from '../../messages/messages.en.json';
 import { ACTION_DIALOG_ELEMENT_ID } from '../../webview/ui/action-dialog';
 import { TOOLBAR_ELEMENT_ID } from '../../webview/ui/toolbar';
 import { TOOLBAR_SLOT } from '../../webview/ui/toolbar-slots';
 import { EDITOR_ROOT, focusEditor, readBodyHtml } from './helpers/editing';
+import { readImageFilePickRequests } from './helpers/image-file';
 import {
   FIXTURE_DIRECTORY_URL,
   IDLE_ICON_COLOR,
   PROBE_BUNDLE_PATH,
   getOutboundMessages,
   nameIconStroke,
+  openFramedWebviewHost,
   openWebviewHost,
+  sendToFrame,
   sendToWebview,
 } from './helpers/page';
 
@@ -41,6 +45,8 @@ const DIALOG_ALERT = `${DIALOG} [role="alert"]`;
 const IMAGE_ITEM = `${TOOLBAR} [data-slot="${TOOLBAR_SLOT.image}"] > button`;
 const PARAGRAPH = `${EDITOR_ROOT} p`;
 const IMAGE = `${EDITOR_ROOT} img`;
+// The input field outside the frame, on the page that hosts the view in a frame.
+const OUTSIDE_FIELD = '#outside-field';
 
 /** The colors of the light, dark and high contrast themes. */
 const THEME_COLORS = [
@@ -58,7 +64,11 @@ const EXISTING_IMAGE_DIALOG = {
     [englishMessages['imageDialog.width'], '16'],
     [englishMessages['imageDialog.height'], '16'],
   ],
-  buttons: [englishMessages['imageDialog.cancel'], englishMessages['imageDialog.update']],
+  buttons: [
+    englishMessages['imageDialog.browse'],
+    englishMessages['imageDialog.cancel'],
+    englishMessages['imageDialog.update'],
+  ],
 };
 
 /** The values to enter in the image dialog. Omitted fields are left empty. */
@@ -87,8 +97,15 @@ interface Point {
  * @param body The body to mount.
  * @param documentUri The document URI. Relative paths are not resolved if empty.
  * @param resourceRootUri The resource root URI. Relative paths are not resolved if empty.
+ * @param flags Flags the host attaches to the initialize message. None unless given.
  */
-async function openImageEditor(page: Page, body: string, documentUri = '', resourceRootUri = ''): Promise<void> {
+async function openImageEditor(
+  page: Page,
+  body: string,
+  documentUri = '',
+  resourceRootUri = '',
+  flags: Pick<InitializeMessage, 'imageFilePickUnavailable'> = {},
+): Promise<void> {
   await openWebviewHost(page, PROBE_BUNDLE_PATH);
   await page.evaluate((argument) => {
     const element = document.createElement('script');
@@ -102,18 +119,19 @@ async function openImageEditor(page: Page, body: string, documentUri = '', resou
     text: `${PROLOGUE}${body}${EPILOGUE}`,
     documentUri,
     resourceRootUri,
+    ...flags,
   });
 }
 
 /**
  * Selects between two positions and moves focus to the editor root. The same position for both gives a caret.
  *
- * @param page The target page.
+ * @param target The target page or frame.
  * @param start The start.
  * @param end The end.
  */
-async function selectBetween(page: Page, start: Point, end: Point): Promise<void> {
-  await page.evaluate((argument) => {
+async function selectBetween(target: Page | Frame, start: Point, end: Point): Promise<void> {
+  await target.evaluate((argument) => {
     const readNode = (point: Point): Node => {
       const element = document.querySelector(point.selector);
       const node = point.childIndex === undefined ? element : element?.childNodes[point.childIndex];
@@ -135,11 +153,11 @@ async function selectBetween(page: Page, start: Point, end: Point): Promise<void
 /**
  * Places the caret at a position and moves focus to the editor root.
  *
- * @param page The target page.
+ * @param target The target page or frame.
  * @param point The position.
  */
-async function placeCaretAt(page: Page, point: Point): Promise<void> {
-  await selectBetween(page, point, point);
+async function placeCaretAt(target: Page | Frame, point: Point): Promise<void> {
+  await selectBetween(target, point, point);
 }
 
 /**
@@ -224,6 +242,44 @@ async function readDialog(page: Page): Promise<unknown> {
     ),
     buttons: [...dialog.querySelectorAll('button')].map((button) => button.textContent),
   }));
+}
+
+/**
+ * Presses the browse button of the open dialog and waits until the requests sent reach a count.
+ *
+ * @param page The target page.
+ * @param count The number of pick requests sent once the press is handled.
+ */
+async function pressBrowse(page: Page, count = 1): Promise<void> {
+  await page.locator(DIALOG).getByRole('button', { name: englishMessages['imageDialog.browse'], exact: true }).click();
+  await expect.poll(() => readImageFilePickRequests(page)).toHaveLength(count);
+}
+
+/**
+ * Answers the first pick request as the host would.
+ *
+ * @param page The target page.
+ * @param source The image file source, or `null` when no file can be used.
+ * @param refusal Why the picked file cannot be used, or `null`.
+ */
+async function answerPick(page: Page, source: string | null, refusal: string | null = null): Promise<void> {
+  const [request] = await readImageFilePickRequests(page);
+  await sendToWebview(page, {
+    type: HOST_TO_VIEW_MESSAGE_TYPE.imageFilePickResponse,
+    requestId: request?.requestId,
+    source,
+    refusal,
+  });
+}
+
+/**
+ * Reads the value of the path or URL field of the open dialog.
+ *
+ * @param page The target page.
+ * @returns The value.
+ */
+async function readSourceField(page: Page): Promise<string> {
+  return page.getByLabel(englishMessages['imageDialog.source'], { exact: true }).inputValue();
 }
 
 /**
@@ -352,7 +408,11 @@ test.describe('opening the image dialog', () => {
         [englishMessages['imageDialog.width'], ''],
         [englishMessages['imageDialog.height'], ''],
       ],
-      buttons: [englishMessages['imageDialog.cancel'], englishMessages['imageDialog.insert']],
+      buttons: [
+        englishMessages['imageDialog.browse'],
+        englishMessages['imageDialog.cancel'],
+        englishMessages['imageDialog.insert'],
+      ],
     });
   });
 
@@ -851,5 +911,174 @@ test.describe('editing an image', () => {
     expect(await readBodyHtml(page)).toBe(
       '<p>ab<comment id="c">c<img src="sample.png" alt="new" width="16" height="16">d<comment-body>note</comment-body></comment>ef</p>',
     );
+  });
+});
+
+test.describe('browsing for an image file', () => {
+  test('sends one image file pick request and keeps the dialog open when the browse button is pressed', async ({ page }) => {
+    await openImageEditor(page, BODY);
+    await placeCaretAt(page, { selector: PARAGRAPH, childIndex: 0, offset: 2 });
+    await page.locator(IMAGE_ITEM).click();
+
+    await pressBrowse(page);
+
+    expect([await readImageFilePickRequests(page), await page.locator(DIALOG).count()]).toEqual([
+      [{ type: VIEW_TO_HOST_MESSAGE_TYPE.imageFilePickRequested, requestId: 'imageFilePick-1' }],
+      1,
+    ]);
+  });
+
+  test('has no browse button in the insert and edit dialogs, while a typed path is still inserted, when the initialize message says that no image file can be picked', async ({ page }) => {
+    await openImageEditor(page, BODY, '', '', { imageFilePickUnavailable: true });
+    await placeCaretAt(page, { selector: PARAGRAPH, childIndex: 0, offset: 2 });
+    await page.locator(IMAGE_ITEM).click();
+
+    const inserting = await page.locator(`${DIALOG} button`).allTextContents();
+    await fillImageField(page, 'imageDialog.source', IMAGE_PATH);
+    await confirmDialog(page);
+    await page.locator(IMAGE).click();
+    const editing = await page.locator(`${DIALOG} button`).allTextContents();
+
+    expect([inserting, editing]).toEqual([
+      [englishMessages['imageDialog.cancel'], englishMessages['imageDialog.insert']],
+      [englishMessages['imageDialog.cancel'], englishMessages['imageDialog.update']],
+    ]);
+  });
+
+  test('puts the answered path in the path or URL field and focuses it, and Enter then inserts the image with that path', async ({ page }) => {
+    await openImageEditor(page, BODY);
+    await placeCaretAt(page, { selector: PARAGRAPH, childIndex: 0, offset: 2 });
+    await page.locator(IMAGE_ITEM).click();
+    await pressBrowse(page);
+
+    await answerPick(page, 'images/photo.png');
+
+    await expect(page.getByLabel(englishMessages['imageDialog.source'], { exact: true })).toBeFocused();
+    const value = await readSourceField(page);
+    await confirmDialog(page);
+    expect([value, await readBodyHtml(page)]).toEqual(['images/photo.png', '\n<p>ab<img src="images/photo.png">cd</p>\n']);
+  });
+
+  test('on the framed page, puts focus on the path or URL field when the view gets it back after a picker took it, and Enter then inserts the image', async ({ page }) => {
+    const view = await openFramedWebviewHost(page);
+    await sendToFrame(view, {
+      type: HOST_TO_VIEW_MESSAGE_TYPE.initialize,
+      text: `${PROLOGUE}${BODY}${EPILOGUE}`,
+      documentUri: '',
+      resourceRootUri: '',
+    });
+    await placeCaretAt(view, { selector: PARAGRAPH, childIndex: 0, offset: 2 });
+    await view.locator(IMAGE_ITEM).click();
+    // No message catalog is embedded in the frame, so the labels are the message keys.
+    await view.locator(DIALOG).getByRole('button', { name: 'imageDialog.browse', exact: true }).click();
+    await expect.poll(() => readImageFilePickRequests(view)).toHaveLength(1);
+    const [request] = await readImageFilePickRequests(view);
+
+    // The field outside the frame stands in for a picker that VS Code draws in the workbench: the answer comes while the
+    // view has no focus.
+    await page.locator(OUTSIDE_FIELD).focus();
+    await expect.poll(() => view.evaluate(() => document.hasFocus())).toBe(false);
+    await sendToFrame(view, {
+      type: HOST_TO_VIEW_MESSAGE_TYPE.imageFilePickResponse,
+      requestId: request?.requestId,
+      source: 'images/photo.png',
+      refusal: null,
+    });
+    await view.evaluate(() => window.focus());
+
+    await expect(view.getByLabel('imageDialog.source', { exact: true })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(view.locator(DIALOG)).toHaveCount(0);
+    expect([await readBodyHtml(view), await readImageFilePickRequests(view)])
+      .toEqual(['\n<p>ab<img src="images/photo.png">cd</p>\n', [request]]);
+  });
+
+  test('leaves the field as it is and shows the reason when the answer refuses an image outside the scope, and then a file that is not an image', async ({ page }) => {
+    await openImageEditor(page, BODY);
+    await placeCaretAt(page, { selector: PARAGRAPH, childIndex: 0, offset: 2 });
+    await page.locator(IMAGE_ITEM).click();
+    await fillImageField(page, 'imageDialog.source', IMAGE_PATH);
+    await pressBrowse(page);
+
+    await answerPick(page, null, 'outsideScope');
+    await expect(page.locator(DIALOG_ALERT)).toHaveText(englishMessages['imageDialog.browseOutsideScope']);
+    const outside = await readSourceField(page);
+    await pressBrowse(page, 2);
+    const [, second] = await readImageFilePickRequests(page);
+    await sendToWebview(page, {
+      type: HOST_TO_VIEW_MESSAGE_TYPE.imageFilePickResponse,
+      requestId: second?.requestId,
+      source: null,
+      refusal: 'notImage',
+    });
+
+    await expect(page.locator(DIALOG_ALERT)).toHaveText(englishMessages['imageDialog.browseNotImage']);
+    expect([outside, await readSourceField(page)]).toEqual([IMAGE_PATH, IMAGE_PATH]);
+  });
+
+  test('leaves the field and the shown reason as they are when the answer says nothing was picked', async ({ page }) => {
+    await openImageEditor(page, BODY);
+    await placeCaretAt(page, { selector: PARAGRAPH, childIndex: 0, offset: 2 });
+    await page.locator(IMAGE_ITEM).click();
+    await page.keyboard.press('Enter');
+    await expect(page.locator(DIALOG_ALERT)).toHaveText(englishMessages['imageDialog.sourceRequired']);
+    await pressBrowse(page);
+
+    await answerPick(page, null);
+
+    expect([await readSourceField(page), await page.locator(DIALOG_ALERT).textContent()])
+      .toEqual(['', englishMessages['imageDialog.sourceRequired']]);
+  });
+
+  test('sends no second request when the browse button is pressed again before the answer', async ({ page }) => {
+    await openImageEditor(page, BODY);
+    await placeCaretAt(page, { selector: PARAGRAPH, childIndex: 0, offset: 2 });
+    await page.locator(IMAGE_ITEM).click();
+    await pressBrowse(page);
+
+    await page.locator(DIALOG).getByRole('button', { name: englishMessages['imageDialog.browse'], exact: true }).click();
+    // An answer to the first request shows that the second press was handled before it.
+    await answerPick(page, 'images/photo.png');
+    await expect.poll(() => readSourceField(page)).toBe('images/photo.png');
+
+    expect(await readImageFilePickRequests(page)).toHaveLength(1);
+  });
+
+  test('does not confirm before the answer when Enter on the browse button is held down and then pressed again', async ({ page }) => {
+    await openImageEditor(page, BODY);
+    await placeCaretAt(page, { selector: PARAGRAPH, childIndex: 0, offset: 2 });
+    await page.locator(IMAGE_ITEM).click();
+    // With a value in the field, a confirmation would insert an image and close the dialog.
+    await fillImageField(page, 'imageDialog.source', IMAGE_PATH);
+    await page.keyboard.press('Tab');
+
+    // A second keydown without a keyup in between is the repeat of a held key.
+    await page.keyboard.down('Enter');
+    await page.keyboard.down('Enter');
+    await page.keyboard.up('Enter');
+    await page.keyboard.press('Enter');
+
+    expect([
+      await page.locator(DIALOG).count(),
+      await readBodyHtml(page),
+      (await readImageFilePickRequests(page)).length,
+    ]).toEqual([1, BODY, 1]);
+  });
+
+  test('leaves the tree unchanged when the dialog is closed with Esc before the answer and the answer comes after', async ({ page }) => {
+    await openImageEditor(page, BODY);
+    await placeCaretAt(page, { selector: PARAGRAPH, childIndex: 0, offset: 2 });
+    await page.locator(IMAGE_ITEM).click();
+    await pressBrowse(page);
+    await page.keyboard.press('Escape');
+    await expect(page.locator(DIALOG)).toHaveCount(0);
+
+    await answerPick(page, 'images/photo.png');
+
+    expect([
+      await page.locator(DIALOG).count(),
+      await readBodyHtml(page),
+      await countMessages(page, VIEW_TO_HOST_MESSAGE_TYPE.editTransaction),
+    ]).toEqual([0, BODY, 0]);
   });
 });

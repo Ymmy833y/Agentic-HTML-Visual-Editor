@@ -246,6 +246,10 @@ export const MESSAGE_KEYS = [
   'sidebar.rejectSelected',
   'imagePaste.failed.message',
   'imagePaste.insertFailed.message',
+  'imageDialog.browse',
+  'imageDialog.browseFilter',
+  'imageDialog.browseOutsideScope',
+  'imageDialog.browseNotImage',
 ] as const;
 
 export type MessageKey = (typeof MESSAGE_KEYS)[number];

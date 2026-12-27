@@ -179,6 +179,16 @@ export interface ViewMessageContext {
   receivePastedImageInsertFailure(source: string): void;
 
   /**
+   * Receives a request to let the user pick an image file for the image dialog of the view.
+   *
+   * Whoever builds this receiver has already bound the picker to the sender's document and the response to the
+   * sender's view.
+   *
+   * @param requestId The request ID to answer with, confirmed to be a string.
+   */
+  receiveImageFilePickRequest(requestId: string): void;
+
+  /**
    * Receives what the user changed in the sidebar layout of the view, to be shared by every file.
    *
    * @param change The change, confirmed to match the contract.
@@ -410,6 +420,18 @@ export async function handleViewMessage(
         return;
       }
       context.receivePastedImageInsertFailure(source);
+      return;
+    }
+    case VIEW_TO_HOST_MESSAGE_TYPE.imageFilePickRequested: {
+      // The view can send any value at runtime. A request that cannot be answered is dropped before a picker opens.
+      const requestId: unknown = message.requestId;
+      if (typeof requestId !== 'string') {
+        context.errorReporter.reportInternalError(
+          `Discarded an image file pick request whose request ID is not a string: ${typeof requestId}`,
+        );
+        return;
+      }
+      context.receiveImageFilePickRequest(requestId);
       return;
     }
     case VIEW_TO_HOST_MESSAGE_TYPE.sidebarLayoutChanged: {

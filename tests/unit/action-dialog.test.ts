@@ -8,7 +8,11 @@ import {
   ActionDialogPresenter,
   buildRequirementLabels,
 } from '../../webview/ui/action-dialog';
-import type { ActionDialogSpec } from '../../webview/ui/action-dialog';
+import type {
+  ActionDialogFieldAction,
+  ActionDialogFieldActionResult,
+  ActionDialogSpec,
+} from '../../webview/ui/action-dialog';
 import { INPUT_STOP_REASON, InputStopController } from '../../webview/ui/input-stop';
 
 const PENDING = 'not settled yet';
@@ -513,5 +517,167 @@ describe('a multi-line field of the action dialog', () => {
     const controlPrevented = pressEnter(field, { ctrlKey: true });
 
     expect([controlPrevented, await result]).toEqual([true, { confirmed: true, values: { source: 'graph TD' } }]);
+  });
+});
+
+/** A field action whose runs are settled by the test. */
+interface HeldFieldAction {
+  readonly action: ActionDialogFieldAction;
+  /** Settles each run, in the order the runs started. */
+  readonly settle: ((result: ActionDialogFieldActionResult) => void)[];
+}
+
+/** Creates a field action labeled Browse... whose runs wait until the test settles them. */
+function createHeldFieldAction(): HeldFieldAction {
+  const settle: ((result: ActionDialogFieldActionResult) => void)[] = [];
+  return {
+    action: {
+      label: 'Browse...',
+      run: () => new Promise((resolve) => {
+        settle.push(resolve);
+      }),
+    },
+    settle,
+  };
+}
+
+/**
+ * Builds a spec whose one field offers a field action.
+ *
+ * @param action The field action.
+ * @returns The spec.
+ */
+function createFieldActionSpec(action: ActionDialogFieldAction): ActionDialogSpec {
+  return {
+    title: 'Image',
+    fields: [{ name: 'source', label: 'Path or URL', initialValue: 'a.png', action }],
+    confirmLabel: 'OK',
+    cancelLabel: 'Cancel',
+  };
+}
+
+/** Returns the input field of the open dialog. */
+function readField(): HTMLInputElement {
+  const input = document.querySelector<HTMLInputElement>(`#${ACTION_DIALOG_ELEMENT_ID} input`);
+  if (input === null) {
+    throw new Error('No input field');
+  }
+  return input;
+}
+
+/** Returns the field action button of the open dialog. */
+function readFieldActionButton(): HTMLButtonElement {
+  const button = [...document.querySelectorAll<HTMLButtonElement>(`#${ACTION_DIALOG_ELEMENT_ID} button`)]
+    .find((candidate) => candidate.textContent === 'Browse...');
+  if (button === undefined) {
+    throw new Error('No field action button');
+  }
+  return button;
+}
+
+/** Reads the rejection reason the open dialog shows. */
+function readRejection(): string | null | undefined {
+  return document.querySelector(`#${ACTION_DIALOG_ELEMENT_ID} [role="alert"]`)?.textContent;
+}
+
+/** Lets the settled runs of field actions reach the dialog. */
+async function flushFieldAction(): Promise<void> {
+  await new Promise((resolve) => {
+    setTimeout(resolve, 0);
+  });
+}
+
+describe('the field action of the action dialog', () => {
+  beforeEach(() => {
+    document.body.replaceChildren();
+  });
+
+  it('places a button with the action label outside the label and right after it, leaving the field named by the label alone', () => {
+    const presenter = createPresenter();
+
+    void presenter.open(createFieldActionSpec(createHeldFieldAction().action));
+
+    const field = readField();
+    const button = readFieldActionButton();
+    expect([
+      field.closest('label')?.textContent,
+      button.closest('label'),
+      button.type,
+      field.closest('label')?.nextElementSibling === button,
+      readButtonLabels(),
+    ]).toEqual(['Path or URL', null, 'button', true, ['Browse...', 'Cancel', 'OK']]);
+  });
+
+  it('takes focus to the field before the action runs, and again on a press while it runs', () => {
+    const { action, settle } = createHeldFieldAction();
+    const focusedAtStart: boolean[] = [];
+    const presenter = createPresenter();
+    void presenter.open(createFieldActionSpec({
+      label: action.label,
+      run: () => {
+        focusedAtStart.push(document.activeElement === readField());
+        return action.run();
+      },
+    }));
+    const button = readFieldActionButton();
+
+    button.focus();
+    button.click();
+    button.focus();
+    button.click();
+
+    expect([focusedAtStart, settle.length, document.activeElement === readField()]).toEqual([[true], 1, true]);
+  });
+
+  it('replaces the field value, clears the shown reason and takes focus back to the field when a value comes back', async () => {
+    const { action, settle } = createHeldFieldAction();
+    const presenter = createPresenter();
+    void presenter.open({ ...createFieldActionSpec(action), validate: () => 'Path is required' });
+    presenter.confirm();
+    const shown = readRejection();
+    const button = readFieldActionButton();
+
+    button.click();
+    button.focus();
+    settle[0]?.({ value: '../img/p.png' });
+    await flushFieldAction();
+
+    expect([shown, readField().value, readRejection(), document.activeElement === readField()])
+      .toEqual(['Path is required', '../img/p.png', '', true]);
+  });
+
+  it('shows a reason that comes back without changing the field, and changes neither for nothing to do', async () => {
+    const { action, settle } = createHeldFieldAction();
+    const presenter = createPresenter();
+    void presenter.open(createFieldActionSpec(action));
+
+    readFieldActionButton().click();
+    settle[0]?.({ rejection: 'The selected file is not an image.' });
+    await flushFieldAction();
+    const afterRejection = [readField().value, readRejection()];
+    readFieldActionButton().click();
+    settle[1]?.(undefined);
+    await flushFieldAction();
+
+    expect([afterRejection, [readField().value, readRejection()]]).toEqual([
+      ['a.png', 'The selected file is not an image.'],
+      ['a.png', 'The selected file is not an image.'],
+    ]);
+  });
+
+  it('ignores a second press while the action runs, and drops a result that comes back after the dialog closed', async () => {
+    const { action, settle } = createHeldFieldAction();
+    const presenter = createPresenter();
+    void presenter.open(createFieldActionSpec(action));
+
+    readFieldActionButton().click();
+    readFieldActionButton().click();
+    const runs = settle.length;
+    presenter.cancel();
+    void presenter.open(createFieldActionSpec(action));
+    settle[0]?.({ value: 'late.png' });
+    await flushFieldAction();
+
+    expect([runs, readField().value, readRejection()]).toEqual([1, 'a.png', '']);
   });
 });

@@ -35,6 +35,7 @@ export default defineConfig({
         'src/editor/editor-switch.ts',
         'src/link/link-path.ts',
         'src/link/relative-link-opener.ts',
+        'src/link/image-file-source.ts',
         'src/session/session-registry.ts',
         'src/clipboard/copy-as-html.ts',
         'src/clipboard/pasted-image.ts',

@@ -10,7 +10,8 @@ import {
   readImageValues,
   validateImageValues,
 } from '../../webview/ui/image-dialog';
-import type { ImageDialogPorts } from '../../webview/ui/image-dialog';
+import type { ImageDialogPorts, ImageDialogSpecPorts } from '../../webview/ui/image-dialog';
+import type { ImageFilePick } from '../../webview/ui/image-file-picker';
 import { createRange, mountRoot, readChildText, readElement, select } from './helpers/format-dom';
 
 // A localizer that returns the message key as is. The kind of rejection is told apart by its key.
@@ -18,6 +19,19 @@ const LOCALIZER = createLocalizer({});
 
 // The values the dialog stand-in confirms with unless told otherwise.
 const CONFIRMED_VALUES = { source: 'a.png', alt: '', width: '', height: '' };
+
+// The answer of a pick that ends without a file.
+const NOTHING_PICKED: ImageFilePick = { source: null, refusal: null };
+
+/**
+ * Creates the ports the spec is built with.
+ *
+ * @param pickImageFile The pick port. Unless given, nothing is picked.
+ * @returns The ports.
+ */
+function createSpecPorts(pickImageFile: () => Promise<ImageFilePick> = async () => NOTHING_PICKED): ImageDialogSpecPorts {
+  return { localizer: LOCALIZER, pickImageFile };
+}
 
 /** Ports to override. Unless given, the result is returned as confirmed and insertions and updates are recorded. */
 interface PortOverrides {
@@ -73,6 +87,7 @@ function createPorts(root: Element, overrides: PortOverrides = {}): {
       updated.push({ image, values, current });
       return true;
     }),
+    pickImageFile: async () => NOTHING_PICKED,
     localizer: LOCALIZER,
     reportDiagnostic: (detail) => diagnostics.push(detail),
   };
@@ -371,7 +386,7 @@ describe('the requirement of the image dialog fields', () => {
     ['inserting', undefined],
     ['editing', { source: 'a.png', alt: '', width: '', height: '' }],
   ])('marks only the path or URL as required and the other three as optional when %s', (_state, current) => {
-    const spec = buildImageDialogSpec(LOCALIZER, current);
+    const spec = buildImageDialogSpec(createSpecPorts(), current);
 
     expect(spec.fields.map((field) => [field.name, field.required])).toEqual([
       ['source', true],
@@ -382,10 +397,61 @@ describe('the requirement of the image dialog fields', () => {
   });
 
   it('gives the requirement badge texts', () => {
-    expect(buildImageDialogSpec(LOCALIZER).requirementLabels).toEqual({
+    expect(buildImageDialogSpec(createSpecPorts()).requirementLabels).toEqual({
       required: 'actionDialog.required',
       optional: 'actionDialog.optional',
     });
+  });
+});
+
+describe('the browse button of the image dialog', () => {
+  it.each([
+    ['inserting', undefined],
+    ['editing', { source: 'a.png', alt: '', width: '', height: '' }],
+  ])('gives only the path or URL field an action labeled with the browse text when %s', (_state, current) => {
+    const spec = buildImageDialogSpec(createSpecPorts(), current);
+
+    expect(spec.fields.map((field) => [field.name, field.action?.label])).toEqual([
+      ['source', 'imageDialog.browse'],
+      ['alt', undefined],
+      ['width', undefined],
+      ['height', undefined],
+    ]);
+  });
+
+  it.each([
+    ['inserting', undefined],
+    ['editing', { source: 'a.png', alt: '', width: '', height: '' }],
+  ])('gives no field an action when no image file can be picked while %s', (_state, current) => {
+    const spec = buildImageDialogSpec({ localizer: LOCALIZER, pickImageFile: undefined }, current);
+
+    expect(spec.fields.map((field) => [field.name, field.action])).toEqual([
+      ['source', undefined],
+      ['alt', undefined],
+      ['width', undefined],
+      ['height', undefined],
+    ]);
+  });
+
+  it('turns the picked source into the value, each refusal into its reason, and a pick without a file into nothing', async () => {
+    const picks: ImageFilePick[] = [
+      { source: '../img/p.png', refusal: null },
+      { source: null, refusal: 'outsideScope' },
+      { source: null, refusal: 'notImage' },
+      NOTHING_PICKED,
+    ];
+    const results = [];
+    for (const pick of picks) {
+      const spec = buildImageDialogSpec(createSpecPorts(async () => pick));
+      results.push(await spec.fields[0]?.action?.run());
+    }
+
+    expect(results).toEqual([
+      { value: '../img/p.png' },
+      { rejection: 'imageDialog.browseOutsideScope' },
+      { rejection: 'imageDialog.browseNotImage' },
+      undefined,
+    ]);
   });
 });
 
