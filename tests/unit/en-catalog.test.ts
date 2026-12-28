@@ -315,6 +315,21 @@ describe('English message resource', () => {
     ]).toEqual([['imagePaste.failed.message', 'imagePaste.insertFailed.message'], true]);
   });
 
+  it('has English messages for the 4 image file keys', () => {
+    const keys = [
+      'imageDialog.browse',
+      'imageDialog.browseFilter',
+      'imageDialog.browseOutsideScope',
+      'imageDialog.browseNotImage',
+    ];
+    const messages = keys.map((key) => Reflect.get(englishMessages, key));
+
+    expect([
+      MESSAGE_KEYS.filter((key) => keys.includes(key)).length,
+      messages.every((message) => typeof message === 'string' && message.length > 0),
+    ]).toEqual([4, true]);
+  });
+
   it('contains no keys that are not defined', () => {
     const definedKeys = new Set<string>(MESSAGE_KEYS);
     const extraKeys = Object.keys(englishMessages).filter((key) => !definedKeys.has(key));

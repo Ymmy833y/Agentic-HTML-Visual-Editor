@@ -28,6 +28,7 @@ export const HOST_TO_VIEW_MESSAGE_TYPE = {
   presentConflicts: 'presentConflicts',
   requestPdfExport: 'requestPdfExport',
   pastedImageSaveResponse: 'pastedImageSaveResponse',
+  imageFilePickResponse: 'imageFilePickResponse',
 } as const;
 
 /** Types of messages sent from the view to the host. */
@@ -59,6 +60,7 @@ export const VIEW_TO_HOST_MESSAGE_TYPE = {
   commentPopupWidthChanged: 'commentPopupWidthChanged',
   pastedImageSaveRequested: 'pastedImageSaveRequested',
   pastedImageInsertFailed: 'pastedImageInsertFailed',
+  imageFilePickRequested: 'imageFilePickRequested',
 } as const;
 
 /** A message indicating that the view is ready to receive messages. */
@@ -305,6 +307,14 @@ export interface InitializeMessage {
    * characters. Only the host can read the bytes, so it decides; a document without the mismatch omits this.
    */
   readonly encodingMismatch?: boolean;
+  /**
+   * A flag attached when no image file can be picked for the document, because the location of a picked file would not
+   * be known.
+   *
+   * The view leaves out the browse button of the image dialog, since pressing it could never give a correct path. Only
+   * the host knows where the window and the document are, so it decides; every other document omits this.
+   */
+  readonly imageFilePickUnavailable?: boolean;
 }
 
 /** A message telling the view that the restore connection has finished and input may resume. */
@@ -715,6 +725,40 @@ export interface PastedImageInsertFailedMessage {
   readonly source: string;
 }
 
+/** Reasons the host declines a file picked as an image. The values themselves are transmitted. */
+export const IMAGE_FILE_REFUSAL = {
+  /** The file is outside the scope root of the document. */
+  outsideScope: 'outsideScope',
+  /** The file does not have the extension of an image file. */
+  notImage: 'notImage',
+} as const;
+
+/** A reason the host declines a file picked as an image. */
+export type ImageFileRefusal = (typeof IMAGE_FILE_REFUSAL)[keyof typeof IMAGE_FILE_REFUSAL];
+
+/**
+ * View → host request to let the user pick an image file for the image dialog.
+ *
+ * Carries no content. Where the file picker opens and which files can be used are decided by the host from the document
+ * of the panel that receives the request, so no value the view sends can change them.
+ */
+export interface ImageFilePickRequestedMessage extends RequestMessage {
+  readonly type: typeof VIEW_TO_HOST_MESSAGE_TYPE.imageFilePickRequested;
+}
+
+/**
+ * Host → view response to an image file pick request. It goes only to the view that sent the request.
+ *
+ * A canceled or failed pick is answered too, with `null` for both values, so that the view can let go of the request.
+ */
+export interface ImageFilePickResponseMessage extends ResponseMessage {
+  readonly type: typeof HOST_TO_VIEW_MESSAGE_TYPE.imageFilePickResponse;
+  /** The path of the picked image relative to the document, or `null` when nothing can be used. */
+  readonly source: string | null;
+  /** Why the picked file cannot be used, or `null` when it can be used or nothing was picked. */
+  readonly refusal: ImageFileRefusal | null;
+}
+
 /** The two sides of one conflict region, as the lines of the full document text (LF). */
 export interface ConflictSides {
   /** The lines from the file on disk. */
@@ -773,7 +817,8 @@ export type HostToViewMessage =
   | CodeBlockCopySucceededMessage
   | PresentConflictsMessage
   | RequestPdfExportMessage
-  | PastedImageSaveResponseMessage;
+  | PastedImageSaveResponseMessage
+  | ImageFilePickResponseMessage;
 
 /**
  * Messages the view can send to the host.
@@ -804,4 +849,5 @@ export type ViewToHostMessage =
   | PdfExportRequestedMessage
   | CommentPopupWidthChangedMessage
   | PastedImageSaveRequestedMessage
-  | PastedImageInsertFailedMessage;
+  | PastedImageInsertFailedMessage
+  | ImageFilePickRequestedMessage;

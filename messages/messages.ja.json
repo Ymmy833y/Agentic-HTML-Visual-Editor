@@ -245,5 +245,9 @@
   "sidebar.acceptSelected": "選択を承認",
   "sidebar.rejectSelected": "選択を却下",
   "imagePaste.failed.message": "貼り付けた画像を保存できなかったため、文書は変更されていません。",
-  "imagePaste.insertFailed.message": "貼り付けた画像を {name} として保存しましたが、挿入できなかったため、文書は変更されていません。"
+  "imagePaste.insertFailed.message": "貼り付けた画像を {name} として保存しましたが、挿入できなかったため、文書は変更されていません。",
+  "imageDialog.browse": "参照...",
+  "imageDialog.browseFilter": "画像",
+  "imageDialog.browseOutsideScope": "選んだ画像はワークスペースフォルダーの外にあるため、使えません。ファイルがワークスペースの外にある場合は、そのファイルのフォルダーが範囲になります。",
+  "imageDialog.browseNotImage": "選んだファイルは画像ではありません。"
 }

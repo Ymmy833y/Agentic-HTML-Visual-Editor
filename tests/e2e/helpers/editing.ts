@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test';
+import type { Frame, Page } from '@playwright/test';
 
 import { EDITOR_ROOT_ELEMENT_ID } from '../../../common/index';
 import { PROBE_BUNDLE_PATH, openWebviewHost, sendToWebview } from './page';
@@ -240,9 +240,9 @@ export async function dispatchBeforeInput(page: Page, inputType: string): Promis
 /**
  * Reads the contents of the editor root.
  *
- * @param page The target page.
+ * @param target The target page or frame.
  * @returns The editor root's `innerHTML`.
  */
-export async function readBodyHtml(page: Page): Promise<string> {
-  return page.locator(EDITOR_ROOT).innerHTML();
+export async function readBodyHtml(target: Page | Frame): Promise<string> {
+  return target.locator(EDITOR_ROOT).innerHTML();
 }

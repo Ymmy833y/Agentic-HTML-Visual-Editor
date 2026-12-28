@@ -2,7 +2,7 @@ import { devices, expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 
 import { HOST_TO_VIEW_MESSAGE_TYPE, MESSAGE_CATALOG_ELEMENT_ID, VIEW_TO_HOST_MESSAGE_TYPE } from '../../common/index';
-import type { MessageKey } from '../../common/index';
+import type { InitializeMessage, MessageKey } from '../../common/index';
 import englishMessages from '../../messages/messages.en.json';
 import { ACTION_DIALOG_ELEMENT_ID } from '../../webview/ui/action-dialog';
 import { ALERT_MESSAGE_KEY } from '../../webview/ui/alert-items';
@@ -19,6 +19,7 @@ import type { ToolbarSlot } from '../../webview/ui/toolbar-slots';
 import { FIELD_UNAVAILABLE_SLOTS } from '../../webview/ui/toolbar-state';
 import { TOOLTIP_ELEMENT_ID } from '../../webview/ui/tooltip';
 import { EDITOR_ROOT, paste, pressPrimaryShortcut, readBodyHtml, writeClipboard } from './helpers/editing';
+import { readImageFilePickRequests } from './helpers/image-file';
 import { SAMPLE_PNG, dispatchFileInput, readPastedImageRequests } from './helpers/image-paste';
 import { FIXTURE_DIRECTORY_URL, PROBE_BUNDLE_PATH, getOutboundMessages, openWebviewHost, sendToWebview } from './helpers/page';
 
@@ -77,8 +78,14 @@ const NESTED_DOCUMENT_URI = `${FIXTURE_DIRECTORY_URL}docs/page.html`;
  * @param page Page to operate.
  * @param body Body to mount.
  * @param documentUri The document URI. Relative paths of images are not resolved if empty.
+ * @param flags Flags the host attaches to the initialize message. None unless given.
  */
-async function openCommentEditor(page: Page, body: string, documentUri = ''): Promise<void> {
+async function openCommentEditor(
+  page: Page,
+  body: string,
+  documentUri = '',
+  flags: Pick<InitializeMessage, 'imageFilePickUnavailable'> = {},
+): Promise<void> {
   await openWebviewHost(page, PROBE_BUNDLE_PATH);
   await page.evaluate((argument) => {
     const element = document.createElement('script');
@@ -92,6 +99,7 @@ async function openCommentEditor(page: Page, body: string, documentUri = ''): Pr
     text: `${PROLOGUE}${body}${EPILOGUE}`,
     documentUri,
     resourceRootUri: documentUri === '' ? '' : FIXTURE_DIRECTORY_URL,
+    ...flags,
   });
 }
 
@@ -659,6 +667,34 @@ test.describe('Formatting in a comment field', () => {
       (image: HTMLImageElement) => image.naturalWidth,
     )).toBeGreaterThan(0);
     expect(await page.locator(LAST_REPLY).innerHTML()).toBe(`<img src="${IMAGE_PATH}">`);
+  });
+
+  test('pressing the browse button of the image dialog opened from the reply field sends one image file pick request, and the answered path goes in the path or URL field', async ({ page }) => {
+    await openCommentEditor(page, HUMAN_COMMENT);
+    await typeReply(page, '');
+    await page.locator(toolbarItem(TOOLBAR_SLOT.image)).click();
+
+    await page.locator(DIALOG).getByRole('button', { name: englishMessages['imageDialog.browse'], exact: true }).click();
+    await expect.poll(() => readImageFilePickRequests(page)).toHaveLength(1);
+    const [request] = await readImageFilePickRequests(page);
+    await sendToWebview(page, {
+      type: HOST_TO_VIEW_MESSAGE_TYPE.imageFilePickResponse,
+      requestId: request?.requestId,
+      source: IMAGE_PATH,
+      refusal: null,
+    });
+
+    await expect(page.getByLabel(englishMessages['imageDialog.source'], { exact: true })).toHaveValue(IMAGE_PATH);
+  });
+
+  test('the image dialog opened from the reply field has no browse button when the initialize message says that no image file can be picked', async ({ page }) => {
+    await openCommentEditor(page, HUMAN_COMMENT, '', { imageFilePickUnavailable: true });
+    await typeReply(page, '');
+
+    await page.locator(toolbarItem(TOOLBAR_SLOT.image)).click();
+
+    expect(await page.locator(`${DIALOG} button`).allTextContents())
+      .toEqual([englishMessages['imageDialog.cancel'], englishMessages['imageDialog.insert']]);
   });
 
   test('editing an entry in the block form opens the field with its blocks, and committing after changing its text keeps the blocks', async ({ page }) => {

@@ -141,6 +141,7 @@ import { EditorReturn } from '../ui/editor-return';
 import { registerFormatButtons, updateClearFormattingAvailability } from '../ui/format-buttons';
 import { openImageDialog, openImageEditDialog } from '../ui/image-dialog';
 import type { ImageDialogPorts } from '../ui/image-dialog';
+import { ImageFilePicker } from '../ui/image-file-picker';
 import { attachImageClick, registerImageButton } from '../ui/image-items';
 import { INPUT_STOP_REASON, InputStopController } from '../ui/input-stop';
 import { attachItemBar, registerReachKey } from '../ui/item-bar';
@@ -831,6 +832,9 @@ function mountInitialDocument(message: InitializeMessage, view: Window, channel:
     void openLinkDialog(linkDialogPorts);
   };
   const imageInsertPorts = createImageInsertPorts(target);
+  // Decided once and shared with the comment fields, so that no image dialog of the view offers a pick the host cannot
+  // answer with a path.
+  const usableImageFilePicker = message.imageFilePickUnavailable === true ? undefined : imageFilePicker;
   const imageDialogPorts: ImageDialogPorts = {
     readEditorRoot,
     isComposing: () => readEditingSession()?.isComposing === true,
@@ -839,6 +843,7 @@ function mountInitialDocument(message: InitializeMessage, view: Window, channel:
     insertImage: (values) => insertImage(imageInsertPorts, values),
     // The update uses the insertion's ports as they are. It only leaves the range delete unused.
     updateImage: (image, values, current) => updateImage(imageInsertPorts, image, values, current),
+    pickImageFile: usableImageFilePicker === undefined ? undefined : () => usableImageFilePicker.pick(),
     localizer,
     reportDiagnostic: (detail) => postDiagnostic(channel, detail),
   };
@@ -1396,6 +1401,7 @@ function mountInitialDocument(message: InitializeMessage, view: Window, channel:
         wasPopupClosedBy: (event) => viewShell.activation.wasClosedBy(event),
         readClipboardText: () => view.navigator.clipboard.readText(),
         imagePaste,
+        imageFilePicker: usableImageFilePicker,
         reportDiagnostic: (detail) => postDiagnostic(channel, detail),
       }));
     }
@@ -1654,6 +1660,10 @@ async function handleHostMessage(
       // An input stop or a composition at this moment is left to the insertion, which then inserts nothing and has the
       // host tell the user.
       imagePaste.handleResponse(message);
+      return;
+    case HOST_TO_VIEW_MESSAGE_TYPE.imageFilePickResponse:
+      // Only the field of an open dialog changes, and the dialog keeps the response of a closed one from it.
+      imageFilePicker.handleResponse(message);
       return;
     case HOST_TO_VIEW_MESSAGE_TYPE.restoreCompleted:
       if (!readShell(view).overlay.dismiss(INPUT_STOP_REASON.restoreIncomplete)) {
@@ -2014,6 +2024,21 @@ const imagePaste = new ImagePaste({
     channel.post(message);
   },
   sendInsertFailure: (message) => {
+    const channel = mountTarget?.channel;
+    if (channel === undefined) {
+      throw new Error('No document is mounted.');
+    }
+    channel.post(message);
+  },
+  reportDiagnostic: (detail) => blockCommandPorts.reportDiagnostic(detail),
+});
+
+/**
+ * The image file picker of the browse button. One per view, shared by the image dialogs of the editor root and the
+ * comment fields, and not recreated on document replacement, for the same reason as the image paste.
+ */
+const imageFilePicker = new ImageFilePicker({
+  sendRequest: (message) => {
     const channel = mountTarget?.channel;
     if (channel === undefined) {
       throw new Error('No document is mounted.');

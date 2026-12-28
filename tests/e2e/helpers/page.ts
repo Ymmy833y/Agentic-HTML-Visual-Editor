@@ -108,8 +108,8 @@ export async function sendToFrame(frame: Frame, message: unknown): Promise<void>
 }
 
 // Takes out the messages the webview sent to the host, in the order they were sent.
-export async function getOutboundMessages(page: Page): Promise<unknown[]> {
-  return page.evaluate((message) => {
+export async function getOutboundMessages(target: Page | Frame): Promise<unknown[]> {
+  return target.evaluate((message) => {
     const stubHost = window.__stubHost;
     if (!stubHost) {
       throw new Error(message);
