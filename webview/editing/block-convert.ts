@@ -1,4 +1,5 @@
-import { fillPlaceholder } from './block';
+import { isDiagramSource } from '../diagram/diagram-source';
+import { fillPlaceholder, isEmptyBlock } from './block';
 import { BLOCK_KIND, BLOCK_KIND_TAG_NAME, isConvertibleBlock, readBlockKind } from './block-format';
 import type { BlockKind } from './block-format';
 
@@ -14,12 +15,15 @@ const COMMENT_TEXT_TAG_NAMES: ReadonlySet<string> = new Set(['comment-body', 'co
  * opening and closing lines change. The content nodes are moved by reference, so neither comment annotations
  * nor format elements are split.
  *
+ * A diagram source block is not rewritten. It shows as a drawn diagram, and any other kind would show its source as
+ * text instead.
+ *
  * @param target The target block.
  * @param kind The target kind.
  * @returns The replacement element, or `undefined` when nothing was rewritten.
  */
 export function convertBlock(target: Element, kind: BlockKind): Element | undefined {
-  if (!isConvertibleBlock(target) || readBlockKind(target) === kind) {
+  if (!isConvertibleBlock(target) || isDiagramSource(target) || readBlockKind(target) === kind) {
     return undefined;
   }
 
@@ -35,12 +39,14 @@ export function convertBlock(target: Element, kind: BlockKind): Element | undefi
   // A code block is built with a single `code` directly beneath the `pre`. That is the shape the authoring guide
   // and the default styles assume, and the contents go inside that `code`.
   const container = kind === BLOCK_KIND.codeBlock ? document.createElement('code') : created;
-  container.append(...readSourceNodes(target));
+  // The whitespace in an empty block does not show, but in a code block it would show as blank lines.
+  if (kind !== BLOCK_KIND.codeBlock || !isEmptyBlock(target)) {
+    container.append(...readSourceNodes(target));
+  }
 
   if (kind === BLOCK_KIND.codeBlock) {
     // Removal of editing artifacts on save does not reach beneath a `pre`. A trailing `br` is not a visible line
-    // break, so turning it into a newline character would leave a blank line in the saved content forever. The
-    // placeholder of an empty block disappears here as well.
+    // break, so turning it into a newline character would leave a blank line in the saved content forever.
     removeTrailingBreak(container);
     // Line breaks inside a `pre` are handled as newline characters both when Enter inserts one and when the
     // trailing blank line is detected. This settles on a single representation.
@@ -57,6 +63,23 @@ export function convertBlock(target: Element, kind: BlockKind): Element | undefi
     fillPlaceholder(created);
   }
   return created;
+}
+
+/**
+ * Returns the `br` that turning a block into a code block drops from the end of its contents.
+ *
+ * The `br` of an empty block is not returned. It stands for the empty line of the block, which the empty `code` of the
+ * code block stands for afterwards.
+ *
+ * @param target The target block.
+ * @returns The `br`, or `undefined` when the conversion drops none.
+ */
+export function findDroppedBreak(target: Element): Element | undefined {
+  if (!isConvertibleBlock(target) || readBlockKind(target) === BLOCK_KIND.codeBlock || isEmptyBlock(target)) {
+    return undefined;
+  }
+  const last = target.lastChild;
+  return last instanceof Element && last.localName === 'br' ? last : undefined;
 }
 
 /**

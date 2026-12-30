@@ -19,12 +19,18 @@ import {
   paste,
   placeCaret,
   readBodyHtml,
+  selectAll,
+  tripleClickLine,
 } from './helpers/editing';
+import type { CaretPosition } from './helpers/editing';
 import { IDLE_ICON_COLOR, getOutboundMessages, nameIconStroke } from './helpers/page';
 
 const BODY = '\n<p>abcd</p>\n';
 const PROLOGUE = '<!DOCTYPE html>\n<html><body>';
 const EPILOGUE = '</body></html>';
+
+const DIAGRAM = '<pre class="mermaid">flowchart TD\n  A --&gt; B</pre>';
+const IMAGE = '<img src="data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==" alt="c">';
 
 const TOOLBAR = `#${TOOLBAR_ELEMENT_ID}`;
 const MENU = `.${BLOCK_TYPE_MENU_CLASS}`;
@@ -198,6 +204,11 @@ async function readRect(
     const rect = element.getBoundingClientRect();
     return { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom };
   });
+}
+
+/** Reads the current form built from the tree being edited, without the marks a drawn diagram carries. */
+async function readCurrentForm(page: Page): Promise<string | undefined> {
+  return page.evaluate(() => window.__serializationProbe?.()?.current);
 }
 
 /** Returns the string the current selection covers. */
@@ -620,6 +631,119 @@ test.describe('block conversion', () => {
       .toEqual(['\n<p>ab</p>\n<h2><br></h2>\n', true]);
   });
 
+  const conversionsAtBlockEnd: readonly {
+    readonly name: string;
+    readonly body: string;
+    readonly caret: CaretPosition;
+    readonly convert: (page: Page) => Promise<void>;
+    readonly typed: string;
+  }[] = [
+    {
+      name: 'to a heading, with a paragraph after it',
+      body: '\n<p>ab</p>\n<p>cd</p>\n',
+      caret: { selector: `${EDITOR_ROOT} p`, childIndex: 0, offset: 2 },
+      convert: async (page) => chooseBlockKind(page, BLOCK_KIND.heading2),
+      typed: '\n<h2>abX</h2>\n<p>cd</p>\n',
+    },
+    {
+      name: 'to a code block, with a diagram after it',
+      body: `\n<p>ab</p>\n${DIAGRAM}\n`,
+      caret: { selector: `${EDITOR_ROOT} p`, childIndex: 0, offset: 2 },
+      convert: async (page) => pressToolbarItem(page, TOOLBAR_SLOT.codeBlock),
+      typed: `\n<pre><code>abX</code></pre>\n${DIAGRAM}\n`,
+    },
+    {
+      name: 'to a heading, with an image at its end',
+      body: `\n<p>ab${IMAGE}</p>\n<p>cd</p>\n`,
+      caret: { selector: EDITOR_ROOT, childIndex: 1, offset: 2 },
+      convert: async (page) => chooseBlockKind(page, BLOCK_KIND.heading2),
+      typed: `\n<h2>ab${IMAGE}X</h2>\n<p>cd</p>\n`,
+    },
+  ];
+  for (const given of conversionsAtBlockEnd) {
+    test(`puts what is typed next at the end of the converted block when the caret was at its end: ${given.name}`, async ({ page }) => {
+      await openEditor(page, given.body);
+      await focusEditor(page);
+      await placeCaret(page, given.caret);
+
+      await given.convert(page);
+      await page.keyboard.type('X');
+
+      expect(await readCurrentForm(page)).toBe(given.typed);
+    });
+  }
+
+  const lineConversions = [
+    {
+      name: 'a heading',
+      convert: async (page: Page): Promise<void> => chooseBlockKind(page, BLOCK_KIND.heading2),
+      body: '\n<h2>alpha</h2>\n<p>beta</p>\n',
+    },
+    {
+      name: 'a code block',
+      convert: async (page: Page): Promise<void> => pressToolbarItem(page, TOOLBAR_SLOT.codeBlock),
+      body: '\n<pre><code>alpha</code></pre>\n<p>beta</p>\n',
+    },
+  ];
+  for (const given of lineConversions) {
+    test(`turns only the triple-clicked paragraph into ${given.name} and keeps its text selected`, async ({ page }) => {
+      await openEditor(page, '\n<p>alpha</p>\n<p>beta</p>\n');
+      await tripleClickLine(page, 'alpha');
+
+      await given.convert(page);
+
+      expect([await readBodyHtml(page), await readSelectedText(page)]).toEqual([given.body, 'alpha']);
+    });
+  }
+
+  const selectionsOverDiagram = [
+    {
+      name: 'triple-clicking the paragraph right before it',
+      select: async (page: Page): Promise<void> => tripleClickLine(page, 'alpha'),
+      body: `\n<h2>alpha</h2>\n${DIAGRAM}\n<p>beta</p>\n`,
+    },
+    {
+      name: 'selecting all',
+      select: async (page: Page): Promise<void> => {
+        await focusEditor(page);
+        await selectAll(page);
+      },
+      body: `\n<h2>alpha</h2>\n${DIAGRAM}\n<h2>beta</h2>\n`,
+    },
+  ];
+  for (const given of selectionsOverDiagram) {
+    test(`leaves a diagram as it is when Heading 2 is chosen after ${given.name}`, async ({ page }) => {
+      await openEditor(page, `\n<p>alpha</p>\n${DIAGRAM}\n<p>beta</p>\n`);
+      await given.select(page);
+
+      await chooseBlockKind(page, BLOCK_KIND.heading2);
+
+      expect(await readCurrentForm(page)).toBe(given.body);
+    });
+  }
+
+  test('replaces the selection, the diagram in it included, with what is typed next when Heading 2 is chosen after triple-clicking the paragraph right before the diagram', async ({ page }) => {
+    await openEditor(page, `\n<p>alpha</p>\n${DIAGRAM}\n<p>beta</p>\n`);
+    await tripleClickLine(page, 'alpha');
+
+    await chooseBlockKind(page, BLOCK_KIND.heading2);
+    await page.keyboard.type('X');
+
+    expect(await readCurrentForm(page)).toBe('\n<h2>X</h2>\n<p>beta</p>\n');
+  });
+
+  test('does not press the code block button when Heading 2 is chosen after selecting all of a document that starts with a diagram', async ({ page }) => {
+    await openEditor(page, `\n${DIAGRAM}\n<p>alpha</p>\n`);
+    await focusEditor(page);
+    await selectAll(page);
+
+    await chooseBlockKind(page, BLOCK_KIND.heading2);
+
+    await expect(page.locator(`${EDITOR_ROOT} h2`)).toHaveText('alpha');
+    await expect(page.locator(`${TOOLBAR} [data-slot="${TOOLBAR_SLOT.codeBlock}"] > button`))
+      .toHaveAttribute('aria-pressed', 'false');
+  });
+
   test('keeps the height of the line right after an empty paragraph is converted to a code block', async ({ page }) => {
     await openEditor(page, '\n<p><br></p>\n');
     await focusEditor(page);
@@ -821,6 +945,16 @@ test.describe('code block inside a bare blockquote', () => {
 
     expect(await readBodyHtml(page))
       .toBe('\n<blockquote><pre><code>ab\ncd</code></pre>\n<p>ef</p></blockquote>\n');
+  });
+
+  test('turns only the triple-clicked line into a code block, not the line after it, when the button is pressed', async ({ page }) => {
+    await openEditor(page, '\n<blockquote>alpha<br>beta<br>gamma</blockquote>\n');
+    await tripleClickLine(page, 'alpha');
+
+    await pressToolbarItem(page, TOOLBAR_SLOT.codeBlock);
+
+    expect(await readBodyHtml(page))
+      .toBe('\n<blockquote><pre><code>alpha</code></pre>\n<p>beta<br>gamma</p></blockquote>\n');
   });
 
   test('leaves the selection covering the same string when the button is pressed with a range from a line of the blockquote into the paragraph after it', async ({ page }) => {

@@ -41,7 +41,7 @@ import type { CaretFollow } from '../ui/caret-follow';
 import type { CodeBlockCopy } from '../ui/code-block-copy';
 import { attachColumnResize } from '../ui/column-resize';
 import type { CommentField } from '../ui/comment-field';
-import { attachDiagramClick, openDiagramDialog } from '../ui/diagram-dialog';
+import { attachDiagramClick, openDiagramDialog, openDiagramInsertDialog } from '../ui/diagram-dialog';
 import type { DiagramDialogPorts } from '../ui/diagram-dialog';
 import type { DiagramZoom } from '../ui/diagram-zoom';
 import type { EditorReturn } from '../ui/editor-return';
@@ -143,6 +143,9 @@ export interface CommentFieldEditing {
 
   /** Opens the image dialog to insert an image at the selection in the field. Does not wait for the dialog. */
   openImageDialog(): void;
+
+  /** Opens the insert dialog of a diagram to insert one at the selection in the field. Does not wait for the dialog. */
+  openDiagramInsertDialog(): void;
 
   /**
    * Opens the dialog of a diagram in the field. Does not wait for the dialog.
@@ -301,6 +304,9 @@ export function attachCommentFieldEditing(field: CommentField, deps: CommentFiel
     },
     openImageDialog: () => {
       void openImageDialog(imageDialogPorts);
+    },
+    openDiagramInsertDialog: () => {
+      void openDiagramInsertDialog({ blockPorts, openDialog, localizer: deps.localizer });
     },
     openDiagramDialog: (block) => {
       void openDiagramDialog(diagramDialogPorts, block);

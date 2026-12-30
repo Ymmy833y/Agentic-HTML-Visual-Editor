@@ -12,6 +12,7 @@ import {
   readListKind,
 } from './list-structure';
 import type { ItemLine, ListKind } from './list-structure';
+import { excludeTouchedLine, excludeTrailingDiagrams } from './target-range';
 
 /**
  * A list operation. One of 4: toggle, create (each with a list kind), indent, and outdent.
@@ -82,8 +83,8 @@ const ENTRY_TAG_NAMES: ReadonlySet<string> = new Set([COMMENT_TAG_NAME.body, COM
  * pressed state by the same decision, so the pressed state and the result of pressing never disagree in direction.
  *
  * @param operation The list operation.
- * @param targets The target blocks. Bare runs are already wrapped, and an effectively empty root is already
- *   materialized.
+ * @param targets The target blocks, taken from the target range without the diagrams it ends with. Bare runs are already
+ *   wrapped, and an effectively empty root is already materialized.
  * @param range The selection range.
  * @param root The editor root.
  * @returns The mode and its targets, or no target when there is not a single target.
@@ -97,14 +98,14 @@ export function decideListRewrite(
   // Create is called from markers. It creates without looking at the owning item, so the result never disagrees
   // with the marker typed.
   if (operation.kind === 'createList') {
-    return decideCreation(targets, range, operation.to);
+    return decideCreation(targets, range, operation.to, root);
   }
 
   const owning = findOwningItem(range.startContainer, root);
   const selected = owning === undefined ? [] : collectSelectedItems(owning, range, root);
   if (operation.kind === 'toggleList') {
     if (owning === undefined || selected[0] !== owning) {
-      return decideCreation(targets, range, operation.to);
+      return decideCreation(targets, range, operation.to, root);
     }
     if (readSharedKind(selected) === operation.to) {
       return { mode: 'unwrap', groups: orderDeepestFirst(groupByList(selected)) };
@@ -180,7 +181,7 @@ export function collectSelectedItems(owning: Element, range: Range, root: Elemen
  * content. Turning the inside of a spanned structure into items would change that structure's content.
  *
  * @param targets The target blocks.
- * @param range The selection range.
+ * @param range The target range, the one the target blocks were taken from.
  * @returns The creation blocks, in document order. With a single target block, that block only when it is a
  *   listable block. With two or more, only the convertible paragraphs, headings and `div` elements directly under
  *   the range parent.
@@ -235,10 +236,11 @@ export function isListableBlock(block: Element): boolean {
  * @param targets The target blocks.
  * @param range The selection range.
  * @param to The target list kind.
+ * @param root The editor root.
  * @returns The create mode, or no target when there are no creation blocks.
  */
-function decideCreation(targets: readonly Element[], range: Range, to: ListKind): ListRewrite {
-  const blocks = collectCreationBlocks(targets, range);
+function decideCreation(targets: readonly Element[], range: Range, to: ListKind, root: Element): ListRewrite {
+  const blocks = collectCreationBlocks(targets, excludeTrailingDiagrams(excludeTouchedLine(range, root), root));
   return blocks.length === 0 ? { mode: 'none' } : { mode: 'create', blocks, to };
 }
 

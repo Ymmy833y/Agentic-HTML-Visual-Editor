@@ -7,15 +7,27 @@ import { EDITOR_ROOT, focusEditor, openEditor, selectAll } from './helpers/editi
 
 const FLOATING = `#${FLOATING_MENU_ELEMENT_ID}`;
 
-// A document of a few thousand paragraphs, one per line as an agent writes them.
-const PARAGRAPH_COUNT = 3000;
-const LARGE_BODY = `\n${Array.from(
-  { length: PARAGRAPH_COUNT },
-  (_, index) => `<p>Paragraph ${index} with some ordinary text in it.</p>`,
-).join('\n')}\n`;
+/**
+ * Creates a document body of ordinary paragraphs, one per line as an agent writes them.
+ *
+ * @param count The number of paragraphs.
+ * @returns The body.
+ */
+function createLargeBody(count: number): string {
+  const paragraphs = Array.from({ length: count }, (_, index) => `<p>Paragraph ${index} with some ordinary text in it.</p>`);
+  return `\n${paragraphs.join('\n')}\n`;
+}
 
-// The longest selecting all, or deleting the whole document, may hold the view before input is accepted again.
+// A document of a few thousand paragraphs.
+const PARAGRAPH_COUNT = 3000;
+const LARGE_BODY = createLargeBody(PARAGRAPH_COUNT);
+
+// The longest an operation in a large document may hold the view before input is accepted again.
 const OPERATION_LIMIT_MS = 1000;
+
+// The limit for converting blocks at the start of a longer document. Several tests running at the same time slow the
+// conversion to just over a second, while time that grows with the square of the length takes over two seconds.
+const CONVERSION_LIMIT_MS = 1500;
 
 test.describe('large documents', () => {
   test('selection updates comment availability within one second in a 3,000-paragraph document with comments', async ({ page }) => {
@@ -72,5 +84,27 @@ test.describe('large documents', () => {
 
     await expect(page.locator(`${EDITOR_ROOT} p`)).toHaveCount(1);
     expect(elapsed).toBeLessThan(OPERATION_LIMIT_MS);
+  });
+
+  test('turning the first two paragraphs of a 5,000-paragraph document into code blocks returns within one and a half seconds', async ({ page }) => {
+    // More paragraphs than the others: with 3,000, even time that grows with the square of what follows the selection
+    // stays under the limit.
+    await openEditor(page, createLargeBody(5000));
+    await focusEditor(page);
+    await page.evaluate(() => {
+      const [first, second] = [...document.querySelectorAll('#editor-root p')].map((paragraph) => paragraph.firstChild);
+      if (!(first instanceof Text) || !(second instanceof Text)) {
+        throw new Error('The first two paragraphs are missing');
+      }
+      window.getSelection()?.setBaseAndExtent(first, 0, second, second.data.length);
+    });
+    await expect(page.locator(FLOATING)).toBeVisible();
+
+    const started = Date.now();
+    await page.locator(`#${TOOLBAR_ELEMENT_ID} [data-slot="${TOOLBAR_SLOT.codeBlock}"] > button`).click();
+    const elapsed = Date.now() - started;
+
+    await expect(page.locator(`${EDITOR_ROOT} pre`)).toHaveCount(2);
+    expect(elapsed).toBeLessThan(CONVERSION_LIMIT_MS);
   });
 });

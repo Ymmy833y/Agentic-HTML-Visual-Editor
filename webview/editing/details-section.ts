@@ -56,6 +56,21 @@ export function isDetailsTitle(element: Element): boolean {
 }
 
 /**
+ * Determines whether a node is a title (`summary`) or lies inside one, at any depth.
+ *
+ * Decided by the element name alone, so a `summary` that is not a collapsible section's title counts too. No block is
+ * inserted into either of them.
+ *
+ * @param node The node to check.
+ * @param root The editor root.
+ * @returns `true` if the node or an ancestor of it inside the editor root is a `summary`.
+ */
+export function isInsideSummary(node: Node, root: Element): boolean {
+  const summary = (node instanceof Element ? node : node.parentElement)?.closest('summary') ?? null;
+  return summary !== null && summary !== root && root.contains(summary);
+}
+
+/**
  * Returns whether a collapsible section is open.
  *
  * Decided purely by the attribute's presence. Even written as `open="false"`, it is open under HTML

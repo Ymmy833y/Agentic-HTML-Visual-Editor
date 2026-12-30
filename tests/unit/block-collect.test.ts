@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   collectBareRunHeads,
+  collectBareRuns,
   collectTargetBlocks,
   readCurrentBlock,
 } from '../../webview/editing/block-collect';
@@ -105,6 +106,15 @@ describe('deciding the target blocks', () => {
     const heads = collectBareRunHeads(cell, range);
 
     expect(heads.map((head) => head.textContent)).toEqual(['ab', 'ef\n']);
+  });
+
+  it('returns every node of a bare run that overlaps the range, also the ones outside the range, and leaves out the runs that do not overlap it', () => {
+    const root = createRoot('ab<b>cd</b>ef<p>gh</p>ij');
+    const range = createRange(readChildText(root, 0), 0, readChildText(root, 0), 1);
+
+    const runs = collectBareRuns(root, range);
+
+    expect(runs.map((run) => run.map((node) => node.textContent))).toEqual([['ab', 'cd', 'ef']]);
   });
 
   it('does not return bare text inside a cell', () => {

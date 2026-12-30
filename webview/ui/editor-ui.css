@@ -1784,8 +1784,8 @@
   height: 1em;
 }
 
-/* The zoom buttons of diagrams. The ID matches the constant in diagram-zoom.ts. The strip of three buttons takes the
-   place, stacking level and look of the copy button of code blocks, which a diagram never shows. */
+/* The zoom buttons of diagrams. The ID matches the constant in diagram-zoom.ts. The strip of the zoom level and three
+   buttons takes the place, stacking level and look of the copy button of code blocks, which a diagram never shows. */
 #editor-diagram-zoom {
   position: fixed;
   z-index: 0;
@@ -1813,8 +1813,30 @@
   font: inherit;
 }
 
-#editor-diagram-zoom > button:hover {
+/* The zoom level is text and not a button, so it gets no background under the pointer. The digits take equal widths,
+   so that the strip keeps its width between levels with the same number of digits. */
+#editor-diagram-zoom > span {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 0.4em;
+  cursor: default;
+  user-select: none;
+  font-variant-numeric: tabular-nums;
+}
+
+#editor-diagram-zoom > button:not([aria-disabled="true"]):hover {
   background: var(--ahve-code-bg);
+}
+
+/* A button that would not change the zoom level is shown by fading its icon and does not react under the pointer, the
+   same as a disabled toolbar item. High contrast themes also draw a dashed outline (the rules at the end of this
+   file). */
+#editor-diagram-zoom > button[aria-disabled="true"] {
+  cursor: default;
+}
+
+#editor-diagram-zoom > button[aria-disabled="true"] > svg {
+  opacity: 0.5;
 }
 
 #editor-diagram-zoom svg {
@@ -2576,6 +2598,13 @@ body:has(#editor-overlay .conflict-resolution) :is(#action-dialog, #action-dialo
 :is(.vscode-high-contrast, .vscode-high-contrast-light) #editor-table-menu button[aria-disabled="true"] {
   border-style: dashed;
   border-color: var(--ahve-border);
+}
+
+/* The zoom buttons have no border, and giving them one would change their size, so the dashed line is an outline drawn
+   inside them. */
+:is(.vscode-high-contrast, .vscode-high-contrast-light) #editor-diagram-zoom > button[aria-disabled="true"] {
+  outline: 1px dashed var(--ahve-border);
+  outline-offset: -1px;
 }
 
 /* The card's hairlines and soft fills are translucent tints of the text color, which can vanish in these themes. They

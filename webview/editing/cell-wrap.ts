@@ -23,17 +23,17 @@ export interface CellRunWrap {
 }
 
 /**
- * An end of the range, captured before wrapping.
+ * An end of the range, captured before the bare runs directly inside a parent (a cell or the editor root) are wrapped.
  *
- * An end on a boundary between the cell's children is held by the children before and after it rather than by an
- * offset. Wrapping moves the cell's children into paragraphs, so an offset could no longer point to the same boundary.
+ * An end on a boundary between the parent's children is held by the children before and after it rather than by an
+ * offset. Wrapping moves the parent's children into paragraphs, so an offset could no longer point to the same boundary.
  */
-type RangeEnd =
+export type RangeEnd =
   | { readonly kind: 'node'; readonly container: Node; readonly offset: number }
   | { readonly kind: 'boundary'; readonly before: ChildNode | null; readonly after: ChildNode | null };
 
 /** A position at which to place an end of the range. */
-interface RangePoint {
+export interface RangePoint {
   readonly container: Node;
   readonly offset: number;
 }
@@ -125,16 +125,25 @@ export function readCellRun(root: Element, container: Node, offset: number): Cel
  * selection is set to that range. Moving nodes pushes the range's ends out of the moved nodes, which would visibly
  * move the caret.
  *
+ * An operation that leaves out the line its range only reaches the start of passes what it covers separately. The range
+ * itself keeps both its ends, so what is read from the selection after wrapping is the same as before.
+ *
  * Exceptions are not caught and are left to the caller. Progress is set to true just before the tree is first
  * changed, so even after an exception the caller can tell whether the tree was changed.
  *
  * @param root The editor root.
  * @param range The selection range. Placed again at the positions after wrapping.
  * @param progress Records whether the tree was changed.
+ * @param covered The range that decides the runs to wrap besides the start's run. It starts where the range does.
  * @returns The wrapping result. `undefined`, without changing the tree, when the start is not in a cell, or when the
- *   start is not directly inside the cell and no run overlaps the range.
+ *   start is not directly inside the cell and no run overlaps the covered range.
  */
-export function wrapCellRuns(root: Element, range: Range, progress: BlockRewriteProgress): CellRunWrap | undefined {
+export function wrapCellRuns(
+  root: Element,
+  range: Range,
+  progress: BlockRewriteProgress,
+  covered: Range = range,
+): CellRunWrap | undefined {
   const cell = findTableCell(range.startContainer, root);
   if (cell === undefined) {
     return undefined;
@@ -143,7 +152,7 @@ export function wrapCellRuns(root: Element, range: Range, progress: BlockRewrite
     ? readStartRun(cell, range.startContainer, range.startOffset)
     : undefined;
   const startHead = startRun?.kind === 'run' ? startRun.head : undefined;
-  const heads = collectBareRunHeads(cell, range).filter((head) => head !== startHead);
+  const heads = collectBareRunHeads(cell, covered).filter((head) => head !== startHead);
   if (startRun === undefined && heads.length === 0) {
     return undefined;
   }
@@ -288,45 +297,45 @@ function insertEmptyParagraph(cell: Element, reference: Node | null): Element {
 /**
  * Captures an end of the range in its shape before wrapping.
  *
- * @param cell The cell of the start.
+ * @param parent The parent of the runs to wrap (a cell or the editor root).
  * @param container The end's container.
  * @param offset The end's offset.
  * @returns The captured end.
  */
-function readRangeEnd(cell: Element, container: Node, offset: number): RangeEnd {
-  if (container !== cell) {
+export function readRangeEnd(parent: Element, container: Node, offset: number): RangeEnd {
+  if (container !== parent) {
     return { kind: 'node', container, offset };
   }
-  return { kind: 'boundary', before: cell.childNodes[offset - 1] ?? null, after: cell.childNodes[offset] ?? null };
+  return { kind: 'boundary', before: parent.childNodes[offset - 1] ?? null, after: parent.childNodes[offset] ?? null };
 }
 
 /**
  * Puts a captured end back at its position in the wrapped tree.
  *
- * An end inside a moved node keeps pointing where it did. An end on a boundary between the cell's children is put
+ * An end inside a moved node keeps pointing where it did. An end on a boundary between the parent's children is put
  * back on the same boundary inside the paragraph that the child before or after it moved into.
  *
- * @param cell The cell of the start.
+ * @param parent The parent whose runs were wrapped (a cell or the editor root).
  * @param end The captured end.
  * @returns The position at which to place the end.
  */
-function resolveRangeEnd(cell: Element, end: RangeEnd): RangePoint {
+export function resolveRangeEnd(parent: Element, end: RangeEnd): RangePoint {
   if (end.kind === 'node') {
     return { container: end.container, offset: end.offset };
   }
   const { before, after } = end;
   const beforeParent = before?.parentNode ?? null;
-  if (before !== null && beforeParent !== null && beforeParent !== cell) {
+  if (before !== null && beforeParent !== null && beforeParent !== parent) {
     return { container: beforeParent, offset: indexOfChild(beforeParent, before) + 1 };
   }
   const afterParent = after?.parentNode ?? null;
   if (after !== null && afterParent !== null) {
     return { container: afterParent, offset: indexOfChild(afterParent, after) };
   }
-  if (before !== null && beforeParent === cell) {
-    return { container: cell, offset: indexOfChild(cell, before) + 1 };
+  if (before !== null && beforeParent === parent) {
+    return { container: parent, offset: indexOfChild(parent, before) + 1 };
   }
-  return { container: cell, offset: cell.childNodes.length };
+  return { container: parent, offset: parent.childNodes.length };
 }
 
 /**
@@ -336,7 +345,7 @@ function resolveRangeEnd(cell: Element, end: RangeEnd): RangePoint {
  * @param start The start.
  * @param end The end.
  */
-function placeRange(range: Range, start: RangePoint, end: RangePoint): void {
+export function placeRange(range: Range, start: RangePoint, end: RangePoint): void {
   // The start is placed first. Even when the new start is after the current end, the range first collapses to the
   // start and then the end is set.
   range.setStart(start.container, start.offset);

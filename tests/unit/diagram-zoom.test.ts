@@ -2,8 +2,16 @@ import { describe, expect, it } from 'vitest';
 
 import { createLocalizer } from '../../common/index';
 import { DIAGRAM_ERROR_MARK_NAME, DIAGRAM_MARK_NAME, DIAGRAM_MARK_NAMESPACE } from '../../webview/diagram/diagram-view';
-import { attachDiagramZoom, readNextZoomLevel, readWheelZoomAction } from '../../webview/ui/diagram-zoom';
+import {
+  DIAGRAM_ZOOM_ELEMENT_ID,
+  attachDiagramZoom,
+  readNextZoomLevel,
+  readWheelZoomAction,
+} from '../../webview/ui/diagram-zoom';
 import { mountRoot, readElement } from './helpers/format-dom';
+
+// Only the zoom level gets a message, so that it reads as a percentage; the other keys resolve to themselves.
+const LEVEL_CATALOG = { 'diagramZoom.level': '{level}%' };
 
 /**
  * Mounts one diagram source block carrying a mark and attaches the zoom buttons to it. The ports record every zoom
@@ -11,15 +19,15 @@ import { mountRoot, readElement } from './helpers/format-dom';
  *
  * @param mark The mark the block carries.
  * @param level The zoom level the diagram starts at.
- * @returns The block and the recorded zoom levels.
+ * @returns The block, the recorded zoom levels and the element that holds the buttons.
  */
-function attachToDiagram(mark: string, level = 1): { block: Element; levels: number[] } {
+function attachToDiagram(mark: string, level = 1): { block: Element; levels: number[]; bar: Element } {
   const root = mountRoot('<pre class="mermaid">flowchart TD</pre>');
   const block = readElement(root, 'pre');
   block.setAttributeNS(DIAGRAM_MARK_NAMESPACE, mark, 'diagram-1');
   const levels: number[] = [];
   attachDiagramZoom(window, root, 'other', {
-    localizer: createLocalizer({}),
+    localizer: createLocalizer(LEVEL_CATALOG),
     registerTooltip: () => undefined,
     readAreaTop: () => 0,
     readZoom: () => levels[levels.length - 1] ?? level,
@@ -27,7 +35,41 @@ function attachToDiagram(mark: string, level = 1): { block: Element; levels: num
       levels.push(next);
     },
   });
-  return { block, levels };
+  return { block, levels, bar: readElement(document.body, `#${DIAGRAM_ZOOM_ELEMENT_ID}`) };
+}
+
+/**
+ * Moves the pointer onto a diagram, which shows the buttons for it.
+ *
+ * @param block The diagram source block.
+ */
+function hoverDiagram(block: Element): void {
+  block.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+}
+
+/**
+ * Reads the zoom level the strip shows.
+ *
+ * @param bar The element that holds the buttons.
+ * @returns The text of the zoom level.
+ */
+function readLevelText(bar: Element): string | null {
+  return readElement(bar, 'span').textContent;
+}
+
+/**
+ * Looks up a button by its accessible name. The names are the message keys, since they have no message here.
+ *
+ * @param bar The element that holds the buttons.
+ * @param key The message key of the button's name.
+ * @returns The button.
+ */
+function readButton(bar: Element, key: string): HTMLElement {
+  const button = readElement(bar, `button[aria-label="${key}"]`);
+  if (!(button instanceof HTMLElement)) {
+    throw new Error(`not a button: ${key}`);
+  }
+  return button;
 }
 
 /**
@@ -68,6 +110,38 @@ describe('a second editing area', () => {
 
     const bar = popup.nextElementSibling;
     expect([bar instanceof HTMLElement && !bar.hidden, bar?.querySelectorAll('button').length]).toEqual([true, 3]);
+  });
+});
+
+describe('the zoom level in the strip', () => {
+  it('shows the zoom level of the diagram when the strip appears, and the new level after a press and after a wheel turn', () => {
+    const { block, bar } = attachToDiagram(DIAGRAM_MARK_NAME, 0.75);
+    hoverDiagram(block);
+    const shown = readLevelText(bar);
+    readButton(bar, 'diagramZoom.zoomIn').click();
+    const pressed = readLevelText(bar);
+
+    turnWheel(block, -100, 1000);
+
+    expect([shown, pressed, readLevelText(bar)]).toEqual(['75%', '100%', '125%']);
+  });
+
+  it('marks only the zoom in button at 400% and only the zoom out button at 50% as not pressable, and neither once a press moves the diagram in between', () => {
+    const readMarks = (bar: Element): (string | null)[] => ['zoomIn', 'zoomOut', 'reset'].map(
+      (action) => readButton(bar, `diagramZoom.${action}`).getAttribute('aria-disabled'),
+    );
+    const states = [4, 0.5].map((level) => {
+      const { block, bar } = attachToDiagram(DIAGRAM_MARK_NAME, level);
+      hoverDiagram(block);
+      const atEnd = readMarks(bar);
+      readButton(bar, level === 4 ? 'diagramZoom.zoomOut' : 'diagramZoom.zoomIn').click();
+      return [atEnd, readLevelText(bar), readMarks(bar)];
+    });
+
+    expect(states).toEqual([
+      [['true', 'false', null], '300%', ['false', 'false', null]],
+      [['false', 'true', null], '75%', ['false', 'false', null]],
+    ]);
   });
 });
 

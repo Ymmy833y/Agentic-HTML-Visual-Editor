@@ -1,6 +1,7 @@
 import { findBlock, hasBlockChild, isHtmlWhitespaceOnly, isInsidePre } from './block';
 import { findTrailingPreBreak } from './caret';
 import { readCommentSplit } from './comment-split';
+import { isInsideSummary } from './details-section';
 import type { NodeBoundary } from '../selection/selection-position';
 
 /**
@@ -228,16 +229,4 @@ function isItemOnlyList(node: ChildNode): boolean {
   return [...node.childNodes].every((child) => (
     (child instanceof Element && child.localName === 'li') || (child instanceof Text && isHtmlWhitespaceOnly(child.data))
   ));
-}
-
-/**
- * Returns whether the position is inside a title (`summary`).
- *
- * @param node The node of the position.
- * @param root The editor root.
- * @returns `true` if it has a `summary` ancestor inside the editor root.
- */
-function isInsideSummary(node: Node, root: Element): boolean {
-  const summary = (node instanceof Element ? node : node.parentElement)?.closest('summary') ?? null;
-  return summary !== null && summary !== root && root.contains(summary);
 }

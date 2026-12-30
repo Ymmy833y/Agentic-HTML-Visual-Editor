@@ -8,9 +8,12 @@ import {
 } from '../../common/index';
 import englishMessages from '../../messages/messages.en.json';
 import { ACTION_DIALOG_ELEMENT_ID } from '../../webview/ui/action-dialog';
+import { BLOCK_TYPE_MENU_CLASS } from '../../webview/ui/block-type-menu';
 import { COMMENT_CARET_MARK_NAME, COMMENT_CARET_MARK_NAMESPACE } from '../../webview/ui/comment-caret';
 import { COMMENT_POPUP_ELEMENT_ID } from '../../webview/ui/comment-popup';
 import { FLOATING_MENU_ELEMENT_ID } from '../../webview/ui/floating-menu';
+import { TOOLBAR_ELEMENT_ID } from '../../webview/ui/toolbar';
+import { TOOLBAR_SLOT } from '../../webview/ui/toolbar-slots';
 import {
   EDITOR_ROOT,
   deleteWordBackward,
@@ -41,6 +44,9 @@ const BODY = '<p>ab<comment id="c">cd<comment-body>note</comment-body></comment>
 
 // A comment at the end of a block.
 const END_OF_BLOCK = '<p>ab<comment id="c">cd<comment-body>note</comment-body></comment></p>';
+
+// A list whose second item ends with a comment.
+const END_OF_ITEM = '<ul><li>x</li><li>ab<comment id="c">cd<comment-body>note</comment-body></comment></li><li>y</li></ul>';
 
 // A comment with empty annotated text.
 const EMPTY_COMMENT = '<p>ab<comment id="c"><comment-body>note</comment-body></comment>ef</p>';
@@ -961,6 +967,63 @@ test.describe('Input at comment edges and into comment-crossing ranges', () => {
       't<comment id="s">ab<comment-body>n</comment-body></comment>Xx',
       'c<comment id="t">efY<comment-body>m</comment-body></comment>z',
     ]);
+  });
+});
+
+test.describe('Block operations at the end of a comment that ends its line', () => {
+  const sides = [
+    { name: 'inside at the end', move: async (): Promise<void> => {} },
+    { name: 'just after the comment', move: async (page: Page): Promise<void> => page.keyboard.press('ArrowRight') },
+  ];
+  const operations = [
+    {
+      name: 'choosing Heading 2',
+      body: `${END_OF_BLOCK}<p>y</p>`,
+      operate: async (page: Page): Promise<void> => {
+        await page.locator(`#${TOOLBAR_ELEMENT_ID} [data-slot="${TOOLBAR_SLOT.blockType}"] > button`).click();
+        await page.locator(`.${BLOCK_TYPE_MENU_CLASS} button[aria-label="${englishMessages['blockType.heading2']}"]`).click();
+      },
+      result: '<h2>ab<comment id="c">cd<comment-body>note</comment-body></comment></h2>\n<p>X</p><p>y</p>',
+    },
+    {
+      name: 'Tab',
+      body: END_OF_ITEM,
+      operate: async (page: Page): Promise<void> => page.keyboard.press('Tab'),
+      result: '<ul><li>x\n<ul><li>ab<comment id="c">cd<comment-body>note</comment-body></comment></li>\n<li>X</li></ul></li><li>y</li></ul>',
+    },
+    {
+      name: 'Shift+Tab',
+      body: END_OF_ITEM,
+      operate: async (page: Page): Promise<void> => page.keyboard.press('Shift+Tab'),
+      result: '<ul><li>x</li></ul>\n<p>ab<comment id="c">cd<comment-body>note</comment-body></comment></p>\n<p>X</p>\n<ul><li>y</li></ul>',
+    },
+  ];
+  for (const given of operations) {
+    for (const side of sides) {
+      test(`Enter after ${given.name} with the caret ${side.name} keeps the comment whole, and characters typed next go on the new line`, async ({ page }) => {
+        await openCommentEditor(page, given.body);
+        await placeCaretAt(page, at(COMMENT, 2, 0));
+        await side.move(page);
+
+        await given.operate(page);
+        await page.keyboard.press('Enter');
+        await page.keyboard.type('X');
+
+        expect(await readBodyHtml(page)).toBe(given.result);
+      });
+    }
+  }
+
+  test('characters typed after choosing the code block with the caret just after a comment whose entries are on lines of their own go to the end of the annotated text', async ({ page }) => {
+    const entries = '\n<comment-body>note</comment-body>\n<comment-reply>reply</comment-reply>';
+    await openCommentEditor(page, `<p>ab<comment id="c">cd${entries}</comment></p><p>y</p>`);
+    await placeCaretAt(page, at(COMMENT, 2, 0));
+    await page.keyboard.press('ArrowRight');
+
+    await page.locator(`#${TOOLBAR_ELEMENT_ID} [data-slot="${TOOLBAR_SLOT.codeBlock}"] > button`).click();
+    await page.keyboard.type('X');
+
+    expect(await readBodyHtml(page)).toBe(`<pre><code>ab<comment id="c">cdX${entries}</comment></code></pre><p>y</p>`);
   });
 });
 

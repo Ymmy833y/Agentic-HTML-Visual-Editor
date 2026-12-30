@@ -1,4 +1,4 @@
-import { BLOCK_SEPARATOR_TEXT, isHtmlWhitespaceOnly, wrapInlineRuns } from './block';
+import { BLOCK_SEPARATOR_TEXT, isEmptyBlock, isHtmlWhitespaceOnly, wrapInlineRuns } from './block';
 import { removeTrailingBreak, replaceBreaksWithNewlines } from './block-convert';
 import { BLOCK_KIND, isConvertibleBlock, readBlockKind } from './block-format';
 import { countCharacters, findCountedPosition } from './character-count';
@@ -6,7 +6,7 @@ import type { CountRule, SelectionPoint } from './character-count';
 
 // The body and replies of a comment annotation are left out, so a restored caret never lands inside an annotation the
 // user cannot type into. A bare blockquote and its code block hold no blocks, so all the other text is content.
-const QUOTE_LINE_COUNT: CountRule = { skipsWhitespaceBetweenBlocks: false, skipsCommentText: true };
+const QUOTE_LINE_COUNT: CountRule = { skipsHiddenWhitespace: false, skipsCommentText: true };
 
 /**
  * A line of a bare blockquote.
@@ -91,11 +91,12 @@ export function planQuoteLines(quote: Element, range: Range): QuoteLinePlan {
     : lines.length - 1;
 
   const lineStart = readLineStart(quote, lines, first);
+  const skipped = toSkipped(trailingBreak);
   const readEnd = (place: EndPlace, container: Node, offset: number): QuoteLineEnd => {
     if (place !== 'inside') {
       return { place };
     }
-    const count = countCharacters(quote, lineStart, { node: container, offset }, QUOTE_LINE_COUNT, trailingBreak);
+    const count = countCharacters(quote, lineStart, { node: container, offset }, QUOTE_LINE_COUNT, skipped);
     return { place, count };
   };
   return {
@@ -349,6 +350,16 @@ function findTrailingBreak(children: readonly ChildNode[]): Element | undefined 
 }
 
 /**
+ * Returns the `br` elements that the counts of a plan leave out.
+ *
+ * @param trailingBreak The `br` at the end of the content.
+ * @returns A set holding that `br`, or an empty one when there is none.
+ */
+function toSkipped(trailingBreak: Element | undefined): ReadonlySet<Element> {
+  return new Set(trailingBreak === undefined ? [] : [trailingBreak]);
+}
+
+/**
  * Returns where a boundary point lies against the contents of a blockquote.
  *
  * @param quote The blockquote.
@@ -420,6 +431,10 @@ function readLineStart(quote: Element, lines: readonly QuoteLine[], index: numbe
 /**
  * Finds the position in a code block that a character count points at.
  *
+ * In an empty code block, a caret and the start of a range go to the start of the `pre`, the same place as when an empty
+ * block is converted. The end of a range goes after the `code`: before it, the range would only reach the start of the
+ * code block.
+ *
  * @param pre The `pre` of the code block.
  * @param code The `code` holding the contents.
  * @param count The number of characters counted from the start of the contents.
@@ -428,8 +443,7 @@ function readLineStart(quote: Element, lines: readonly QuoteLine[], index: numbe
  */
 function findCodePosition(pre: Element, code: Element, count: number, side: 'start' | 'end'): SelectionPoint {
   if (!code.hasChildNodes()) {
-    // The same place as when an empty block is converted to a code block: the start of the `pre`.
-    return { node: pre, offset: 0 };
+    return { node: pre, offset: side === 'start' ? 0 : pre.childNodes.length };
   }
   return findCountedPosition(code, count, side, QUOTE_LINE_COUNT)
     ?? { node: code, offset: side === 'start' ? 0 : code.childNodes.length };
@@ -455,14 +469,15 @@ function countLine(
   const end = last === undefined
     ? start
     : { node: quote, offset: [...quote.childNodes].indexOf(last) + 1 };
-  return countCharacters(quote, start, end, QUOTE_LINE_COUNT, trailingBreak);
+  return countCharacters(quote, start, end, QUOTE_LINE_COUNT, toSkipped(trailingBreak));
 }
 
 /**
  * Finds the position in the paragraphs made of the covered lines that a character count points at.
  *
  * The count runs from the start of the first covered line, with the `br` that separated two lines counted as one
- * character. A count at the end of a line stays on that line, as the plan counts an end right before a `br`.
+ * character. A count at the end of a line stays on that line, as the plan counts an end right before a `br`. The end on
+ * an empty line goes after its `br`: before it, the range would only reach the start of the paragraph.
  *
  * @param paragraphs The paragraphs made of the covered lines, in document order.
  * @param lengths The number of characters of each covered line.
@@ -479,6 +494,9 @@ function findSplitPosition(
   let remaining = count;
   for (const [index, paragraph] of paragraphs.entries()) {
     if (remaining <= lengths[index] || index === paragraphs.length - 1) {
+      if (side === 'end' && isEmptyBlock(paragraph)) {
+        return { node: paragraph, offset: paragraph.childNodes.length };
+      }
       return findCountedPosition(paragraph, remaining, side, QUOTE_LINE_COUNT) ?? { node: paragraph, offset: 0 };
     }
     remaining -= lengths[index] + 1;

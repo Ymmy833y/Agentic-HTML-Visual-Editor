@@ -236,6 +236,23 @@ export function isEmptyBlock(element: Element): boolean {
 }
 
 /**
+ * Determines whether an element is the `code` of an empty code block.
+ *
+ * An empty code block holds no placeholder `br`, so its `code` stands for its only line instead.
+ *
+ * @param element The element to inspect.
+ * @returns `true` for a `code` without contents that is all its `pre` holds.
+ */
+export function isEmptyCode(element: Element): boolean {
+  const parent = element.parentElement;
+  return element.localName === 'code'
+    && !element.hasChildNodes()
+    && parent !== null
+    && parent.localName === 'pre'
+    && parent.childNodes.length === 1;
+}
+
+/**
  * Creates an empty block containing only a placeholder `br`.
  *
  * No attributes are added because copying them would also duplicate IDs and internal attributes.
