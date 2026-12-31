@@ -7,7 +7,7 @@ import { BLOCK_KIND, isConvertibleBlock, readBlockKind } from './block-format';
 import type { BlockKind, BlockRewriteProgress } from './block-format';
 import { collectBareRunHeads, collectBareRuns, collectTargetBlocks } from './block-collect';
 import { placeCaret, placeCaretAtStart, readSelectionRange } from './caret';
-import { findDirectCell, placeRange, readCellRun, readRangeEnd, resolveRangeEnd, wrapCellRuns } from './cell-wrap';
+import { findDirectCell, placeRange, readCellRun, wrapCellRuns } from './cell-wrap';
 import { countCharacters, findCountedNode, findCountedPosition, toSelectionPoint } from './character-count';
 import type { CountRule, CountedPosition, SelectionPoint } from './character-count';
 import { insertDetailsSection } from './details-insert';
@@ -23,6 +23,7 @@ import { convertQuoteLines, isBareBlockquote, planQuoteLines, splitQuoteLines } 
 import type { QuoteLinePlan, QuoteLinePoints } from './quote-code-block';
 import { findTableCell } from './table-grid';
 import { insertTable, insertTableIntoListItem } from './table-insert';
+import { findBareRunAt, readRangeEnd, resolveRangeEnd } from './target-block';
 import { excludeTouchedLine, excludeTrailingDiagrams, readTargetRange } from './target-range';
 import type { EditEndpointSelections } from '../history/edit-transaction-controller';
 
@@ -215,7 +216,8 @@ export function runBlockOperation(
  * holds. A start directly inside a cell gets a new paragraph too, and a bare blockquote is split so that the start's line
  * becomes a paragraph, so a diagram goes in unless the range reaches a block that an inline element of that line holds.
  * The bare runs the range covers directly inside the cell of the start, or directly inside the editor root when the start
- * is in no cell, are wrapped in paragraphs first, so a run that comes before every target block becomes the reference.
+ * is in no cell, are wrapped in paragraphs first, so a run that comes before every target block becomes the reference. The
+ * bare line that a caret directly inside the editor root is at, or that a range starts right after, is wrapped as well.
  * Otherwise the first target is the reference, and a diagram goes in only beside an item or into a convertible block, and
  * not when that target is inside a title.
  *
@@ -239,6 +241,9 @@ export function canInsertDiagram(ports: BlockCommandPorts): boolean {
   if (isInsideSummary(range.startContainer, root)) {
     return false;
   }
+  if (isCaretAtBareLine(root, range)) {
+    return true;
+  }
 
   const targets = collectTargetBlocks(root, range);
   const first = targets.at(0);
@@ -251,7 +256,7 @@ export function canInsertDiagram(ports: BlockCommandPorts): boolean {
     // The start is in no block, or in none inside its cell, such as in a dl. The paragraph that the first bare run is
     // wrapped in is then the reference, in place of the cell, unless another target block comes before the run or lies
     // inside it, such as the title of a collapsible section in an ins. That block may take no diagram.
-    const run = collectBareRuns(cell ?? root, range).at(0);
+    const run = collectBareRuns(cell ?? root, coverLineBeforeStart(root, range)).at(0);
     if (
       run !== undefined
       && (first === cell || (first !== undefined && isBefore(run[run.length - 1], first)))
@@ -670,6 +675,46 @@ function isCaretBetweenBlocks(root: Element): boolean {
 }
 
 /**
+ * Determines whether a target range is a caret at a bare line directly inside the editor root.
+ *
+ * A caret between the children of the editor root is inside no node of the line, so it covers no bare run even though it
+ * shows at an edge of that line.
+ *
+ * @param root The editor root.
+ * @param range The target range.
+ * @returns `true` if the range is collapsed, is in no block, and is at a bare line.
+ */
+function isCaretAtBareLine(root: Element, range: Range): boolean {
+  return range.collapsed
+    && findBlock(range.startContainer, root) === undefined
+    && findBareRunAt(root, range.startContainer, range.startOffset) !== undefined;
+}
+
+/**
+ * Extends a target range over the bare line it starts right after.
+ *
+ * A start at the end of a paragraph keeps that paragraph among the targets. A start at the end of a bare line comes back
+ * between the children of the editor root after a save or an undo, where the range covers no node of the line.
+ *
+ * @param root The editor root.
+ * @param range The target range.
+ * @returns A new range that starts before the last node of that line. The range itself when it is a caret or does not
+ *   start right after a bare line.
+ */
+function coverLineBeforeStart(root: Element, range: Range): Range {
+  if (range.collapsed || range.startContainer !== root || range.startOffset === 0) {
+    return range;
+  }
+  const before = root.childNodes[range.startOffset - 1];
+  if (findBareRunAt(root, root, range.startOffset) !== before) {
+    return range;
+  }
+  const covered = range.cloneRange();
+  covered.setStartBefore(before);
+  return covered;
+}
+
+/**
  * Returns what the paragraph of the start will hold when an insertion makes one: for a start directly inside a cell, or
  * in a bare blockquote. Changes neither the tree nor the selection.
  *
@@ -713,6 +758,9 @@ function readInsertionReference(targets: readonly Element[], root: Element): Ele
  * as when the runs of a cell are wrapped, because a character count cannot tell the end of a block from the start of the
  * next one and would drop the block of the start from the targets.
  *
+ * A position between the children of the editor root is in no node of the bare line it is at. The line that a caret is at,
+ * and the one that a range starts right after, are wrapped as well.
+ *
  * @param ports The block command ports.
  * @param root The editor root.
  * @param progress The holder of whether the tree was changed. Set to true each time a run is wrapped.
@@ -723,9 +771,15 @@ function wrapRootRuns(ports: BlockCommandPorts, root: Element, progress: BlockRe
   if (range === undefined) {
     return false;
   }
-  const heads = collectBareRunHeads(root, excludeTouchedLine(range, root));
+  const covered = excludeTouchedLine(range, root);
+  const heads = collectBareRunHeads(root, coverLineBeforeStart(root, covered));
   if (heads.length === 0) {
-    return false;
+    // Ensuring a target from the selection as it is wraps the line and puts the selection back by itself.
+    if (!isCaretAtBareLine(root, covered) || ports.ensureTargetBlock() === undefined) {
+      return false;
+    }
+    progress.changed = true;
+    return true;
   }
 
   const start = readRangeEnd(root, range.startContainer, range.startOffset);

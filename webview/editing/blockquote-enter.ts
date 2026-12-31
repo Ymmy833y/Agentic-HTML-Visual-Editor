@@ -11,6 +11,7 @@ import { BLOCK_KIND, isConvertibleBlock, readBlockKind } from './block-format';
 import type { BlockRewriteProgress } from './block-format';
 import { removeWithSeparator } from './block-merge';
 import { placeCaret, placeCaretAtStart } from './caret';
+import { readCommentSplit } from './comment-split';
 
 // Elements counted as one piece of content on their own, without looking inside. A line break inside a comment is
 // formatting within the annotation, not a trailing line of the blockquote.
@@ -62,6 +63,9 @@ export function isAtTrailingBlankLine(quote: Element, range: Range): boolean {
  * A break inserted at the end of the content shows no blank line unless another `br` follows it. When the content
  * already ends with a `br`, that one carries the display, so only a single break is inserted.
  *
+ * At the end of a comment that ends the content, the break goes right after the comment, so the next line is a line of
+ * the blockquote and not part of the annotated text.
+ *
  * @param quote The bare blockquote.
  * @param range The collapsed selection range that points at the caret. The one the input dispatcher carries around
  *   is brought to the same position.
@@ -73,11 +77,12 @@ export function insertBreakInBlockquote(
   progress: BlockRewriteProgress,
 ): void {
   const document = quote.ownerDocument;
+  leaveCommentAtContentEnd(quote, range);
   // The range is no longer collapsed once the break is inserted, so the decision is made beforehand.
   const needsBlankLine = isAtContentEnd(quote, range) && !endsWithBreak(quote);
 
   const inserted = document.createElement('br');
-  // Format elements and comments are not split. When the caret sits inside one, the break goes inside it.
+  // Format elements and comments are not split. When the caret still sits inside one, the break goes inside it.
   range.insertNode(inserted);
   progress.changed = true;
 
@@ -90,6 +95,30 @@ export function insertBreakInBlockquote(
   range.setStartAfter(inserted);
   range.collapse(true);
   placeCaret(range.startContainer, range.startOffset);
+}
+
+/**
+ * Moves the range from the end of a comment to right after it when that comment ends the content.
+ *
+ * A comment counts as one piece of content, so a break at the end inside it is not seen as the start of a trailing
+ * line, and nothing would make that line show. A comment that content follows is not left: the break inside it already
+ * takes that content to the next line.
+ *
+ * @param quote The bare blockquote.
+ * @param range The collapsed selection range that points at the caret. Left as it is at any other position.
+ */
+function leaveCommentAtContentEnd(quote: Element, range: Range): void {
+  const split = readCommentSplit(quote, { container: range.startContainer, offset: range.startOffset });
+  if (split.kind !== 'edge') {
+    return;
+  }
+  const outside = quote.ownerDocument.createRange();
+  outside.setStart(split.boundary.container, split.boundary.offset);
+  outside.collapse(true);
+  if (isAtContentEnd(quote, outside)) {
+    range.setStart(split.boundary.container, split.boundary.offset);
+    range.collapse(true);
+  }
 }
 
 /**

@@ -149,6 +149,19 @@ export const NESTED_BLOCK_TAG_NAMES: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * Determines whether a node may continue a bare run.
+ *
+ * The side that wraps a run in a paragraph and every side that counts one read this function. A side that counted by a
+ * rule of its own would count nodes that the paragraph leaves bare, or miss nodes that it takes in.
+ *
+ * @param node The node to inspect. `null` and `undefined` stand for no node.
+ * @returns `true` for text or an element that belongs in a bare run.
+ */
+export function isRunMember(node: Node | null | undefined): node is ChildNode {
+  return node instanceof Text || (node instanceof Element && INLINE_RUN_TAG_NAMES.has(node.localName));
+}
+
+/**
  * Determines whether an element has a block child.
  *
  * @param element The element to inspect.

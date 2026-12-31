@@ -919,6 +919,47 @@ describe('block conversion of a bare run', () => {
 
     expect(root.innerHTML).toBe('\n<h2>ab</h2><p>cd</p>');
   });
+
+  it('changes the line of a bare image to a heading and to a list with the caret directly inside the editor root on either side of the image, and keeps the caret on that side', () => {
+    const operations: readonly BlockOperation[] = [
+      { kind: 'convert', to: BLOCK_KIND.heading2 },
+      { kind: 'toggleList', to: LIST_KIND.bullet },
+    ];
+
+    const results = operations.map((operation) => [
+      runOnMarked('<p>ab</p>[]<img><p>ef</p>', operation),
+      runOnMarked('<p>ab</p><img>[]<p>ef</p>', operation),
+    ]);
+
+    expect(results).toEqual([
+      ['<p>ab</p>\n<h2>[]<img></h2><p>ef</p>', '<p>ab</p>\n<h2><img>[]</h2><p>ef</p>'],
+      ['<p>ab</p>\n<ul><li>[]<img></li></ul><p>ef</p>', '<p>ab</p>\n<ul><li><img>[]</li></ul><p>ef</p>'],
+    ]);
+  });
+
+  it('converts only the line of a bare image when the range starts right after the image and only reaches the start of the next paragraph', () => {
+    const result = runOnMarked('<p>ab</p><img>[<p>]ef</p>', { kind: 'convert', to: BLOCK_KIND.heading2 });
+
+    expect(result).toBe('<p>ab</p>\n<h2><img>[]</h2><p>ef</p>');
+  });
+
+  it('converts the line before a range too when the range starts directly inside the editor root right after that line, whether text or an image ends it', () => {
+    const results = ['<p>ab</p>c<b>d</b>[<p>e]f</p>', '<p>ab</p><img>[<p>e]f</p>']
+      .map((html) => runOnMarked(html, { kind: 'convert', to: BLOCK_KIND.heading2 }));
+
+    expect(results).toEqual([
+      '<p>ab</p>\n<h2>c<b>d[</b></h2><h2>e]f</h2>',
+      '<p>ab</p>\n<h2><img>[</h2><h2>e]f</h2>',
+    ]);
+  });
+
+  it('leaves an inline element that holds a paragraph as it is when the range starts directly inside the editor root right after that element', () => {
+    const root = mountSelection('<ins><p>ab</p></ins>[<p>c]d</p>');
+
+    runBlockOperation(createPorts(root).ports, { kind: 'convert', to: BLOCK_KIND.heading2 }, 'command');
+
+    expect(root.innerHTML).toBe('<ins><p>ab</p></ins><h2>cd</h2>');
+  });
 });
 
 describe('whether a diagram can be inserted', () => {
@@ -973,6 +1014,32 @@ describe('whether a diagram can be inserted', () => {
 
     expect(results).toEqual([
       [false, true, false],
+      [true, true, true],
+      [true, true, true],
+    ]);
+  });
+
+  it('agrees with whether inserting a diagram inserts one with the caret directly inside the editor root beside an image, in the whitespace before a bare line that an HTML comment precedes, and in a dl', () => {
+    const results = [
+      '<p>ab</p>[]<img>',
+      '<p>ab</p>\n[]<!--x-->cd',
+      '<dl><dt>a[]b</dt></dl>',
+    ].map((html) => predictAndInsertDiagram(mountSelection(html)));
+
+    expect(results).toEqual([
+      [true, true, true],
+      [true, true, true],
+      [false, true, false],
+    ]);
+  });
+
+  it('agrees with whether inserting a diagram inserts one when the range starts directly inside the editor root and ends in a title: right after an image, and right after an inline element that holds a paragraph', () => {
+    const details = '<details open><summary>c]d</summary><p>ef</p></details>';
+
+    const results = [`<p>ab</p><img>[${details}`, `<ins><p>ab</p></ins>[${details}`]
+      .map((html) => predictAndInsertDiagram(mountSelection(html)));
+
+    expect(results).toEqual([
       [true, true, true],
       [false, true, false],
     ]);

@@ -203,12 +203,24 @@ describe('input rule for a structure-crossing range', () => {
     ]);
   });
 
-  it('for a range crossing a table whose start is directly under the editor root next to bare text, leaves the tree unchanged and returns consumed', () => {
-    const html = `ab${TABLE}`;
-    const { root, runRule } = createHarness(html);
+  it('for character input over a range crossing a table whose start is directly under the editor root next to bare text, inserts the characters at the end of that text and returns edited', () => {
+    const { root, runRule } = createHarness(`ab${TABLE}`);
     const cell = readChildText(readElement(root, 'td'), 0);
 
     const result = runRule('insertText', createRange(root, 1, cell, 1), 'x');
+
+    expect([result, root.innerHTML]).toEqual([
+      'edited',
+      '\n<p>abx</p><table><tbody><tr><td></td></tr></tbody></table>',
+    ]);
+  });
+
+  it('for a range crossing a table whose start is directly under the editor root beside an inline element holding a paragraph, where no target block can be ensured, leaves the tree unchanged and returns consumed', () => {
+    const html = `<ins><p>ab</p></ins>${TABLE}`;
+    const { root, runRule } = createHarness(html);
+    const cell = readChildText(readElement(root, 'td'), 0);
+
+    const result = runRule('insertText', createRange(root, 0, cell, 1), 'x');
 
     expect([result, root.innerHTML]).toEqual(['consumed', html]);
   });

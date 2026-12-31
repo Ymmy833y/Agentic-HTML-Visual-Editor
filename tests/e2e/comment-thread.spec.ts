@@ -579,6 +579,23 @@ test.describe('Drawing a thread', () => {
     ]);
   });
 
+  test('a line of an entry that shows nothing, such as the end of bold text or an HTML comment, is as high as the lines with text', async ({ page }) => {
+    await openCommentEditor(
+      page,
+      '<p><comment id="c-1">ab<comment-body data-author="ai">one\n<strong>two\n</strong>\n<!--memo-->\nthree'
+      + '</comment-body></comment></p>',
+    );
+
+    await openByClick(page);
+
+    const lines = await page.locator(`${POPUP} .comment-popup-entry > p`).evaluateAll((paragraphs) => paragraphs.map(
+      (paragraph) => [paragraph.textContent, paragraph.getBoundingClientRect().height],
+    ));
+    const [[, height]] = lines;
+    expect(height).toBeGreaterThan(0);
+    expect(lines).toEqual(['one', 'two', '', '', 'three'].map((text) => [text, height]));
+  });
+
   test('in the three themes, the human and AI avatars get their author colors, and the pressed resolved toggle and the field border can be told apart from the background', async ({ page }) => {
     await openCommentEditor(
       page,

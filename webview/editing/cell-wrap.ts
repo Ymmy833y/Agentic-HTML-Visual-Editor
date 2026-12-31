@@ -1,8 +1,16 @@
-import { BLOCK_SEPARATOR_TEXT, createEmptyBlock, fillPlaceholder, isEmptyBlock, isHtmlWhitespaceOnly } from './block';
+import {
+  BLOCK_SEPARATOR_TEXT,
+  createEmptyBlock,
+  fillPlaceholder,
+  isEmptyBlock,
+  isHtmlWhitespaceOnly,
+  isRunMember,
+} from './block';
 import { collectBareRunHeads } from './block-collect';
 import type { BlockRewriteProgress } from './block-format';
 import { findTableCell } from './table-grid';
-import { INLINE_RUN_TAG_NAMES, wrapBareRun } from './target-block';
+import { INLINE_RUN_TAG_NAMES, readRangeEnd, readRun, resolveRangeEnd, wrapBareRun } from './target-block';
+import type { RangePoint } from './target-block';
 
 /** The result of wrapping a cell's bare runs. */
 export interface CellRunWrap {
@@ -20,22 +28,6 @@ export interface CellRunWrap {
    * was whitespace only).
    */
   readonly insertedEmpty: boolean;
-}
-
-/**
- * An end of the range, captured before the bare runs directly inside a parent (a cell or the editor root) are wrapped.
- *
- * An end on a boundary between the parent's children is held by the children before and after it rather than by an
- * offset. Wrapping moves the parent's children into paragraphs, so an offset could no longer point to the same boundary.
- */
-export type RangeEnd =
-  | { readonly kind: 'node'; readonly container: Node; readonly offset: number }
-  | { readonly kind: 'boundary'; readonly before: ChildNode | null; readonly after: ChildNode | null };
-
-/** A position at which to place an end of the range. */
-export interface RangePoint {
-  readonly container: Node;
-  readonly offset: number;
 }
 
 /**
@@ -245,40 +237,6 @@ function readPositionChild(cell: Element, container: Node, offset: number): Posi
 }
 
 /**
- * Returns the run containing the node, in document order.
- *
- * @param member A node of the run.
- * @returns The nodes of the run.
- */
-function readRun(member: ChildNode): ChildNode[] {
-  let first = member;
-  while (isRunMember(first.previousSibling)) {
-    first = first.previousSibling;
-  }
-  const run: ChildNode[] = [];
-  for (let current: ChildNode | null = first; isRunMember(current); current = current.nextSibling) {
-    run.push(current);
-  }
-  return run;
-}
-
-/**
- * Returns whether the node belongs in a run.
- *
- * Counted with the same set as the runs that ensuring a target wraps. Counting with a different set would make the
- * wrapped range and the counted range diverge.
- *
- * @param node The node to inspect.
- * @returns `true` for text or an element that belongs in a run.
- */
-function isRunMember(node: ChildNode | null): node is ChildNode {
-  if (node instanceof Text) {
-    return true;
-  }
-  return node instanceof Element && INLINE_RUN_TAG_NAMES.has(node.localName);
-}
-
-/**
  * Inserts an empty paragraph, preceded by one line break, immediately before the reference child. The shape is the
  * same as the empty paragraph Enter creates.
  *
@@ -292,50 +250,6 @@ function insertEmptyParagraph(cell: Element, reference: Node | null): Element {
   cell.insertBefore(document.createTextNode(BLOCK_SEPARATOR_TEXT), reference);
   cell.insertBefore(paragraph, reference);
   return paragraph;
-}
-
-/**
- * Captures an end of the range in its shape before wrapping.
- *
- * @param parent The parent of the runs to wrap (a cell or the editor root).
- * @param container The end's container.
- * @param offset The end's offset.
- * @returns The captured end.
- */
-export function readRangeEnd(parent: Element, container: Node, offset: number): RangeEnd {
-  if (container !== parent) {
-    return { kind: 'node', container, offset };
-  }
-  return { kind: 'boundary', before: parent.childNodes[offset - 1] ?? null, after: parent.childNodes[offset] ?? null };
-}
-
-/**
- * Puts a captured end back at its position in the wrapped tree.
- *
- * An end inside a moved node keeps pointing where it did. An end on a boundary between the parent's children is put
- * back on the same boundary inside the paragraph that the child before or after it moved into.
- *
- * @param parent The parent whose runs were wrapped (a cell or the editor root).
- * @param end The captured end.
- * @returns The position at which to place the end.
- */
-export function resolveRangeEnd(parent: Element, end: RangeEnd): RangePoint {
-  if (end.kind === 'node') {
-    return { container: end.container, offset: end.offset };
-  }
-  const { before, after } = end;
-  const beforeParent = before?.parentNode ?? null;
-  if (before !== null && beforeParent !== null && beforeParent !== parent) {
-    return { container: beforeParent, offset: indexOfChild(beforeParent, before) + 1 };
-  }
-  const afterParent = after?.parentNode ?? null;
-  if (after !== null && afterParent !== null) {
-    return { container: afterParent, offset: indexOfChild(afterParent, after) };
-  }
-  if (before !== null && beforeParent === parent) {
-    return { container: parent, offset: indexOfChild(parent, before) + 1 };
-  }
-  return { container: parent, offset: parent.childNodes.length };
 }
 
 /**
@@ -356,17 +270,6 @@ export function placeRange(range: Range, start: RangePoint, end: RangePoint): vo
   }
   selection.removeAllRanges();
   selection.addRange(range);
-}
-
-/**
- * Returns the index of a child.
- *
- * @param parent The parent.
- * @param child The child.
- * @returns The index of the child.
- */
-function indexOfChild(parent: Node, child: ChildNode): number {
-  return [...parent.childNodes].indexOf(child);
 }
 
 /**

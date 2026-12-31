@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
+import { readSelectionRange } from '../../webview/editing/caret';
 import {
   ensureTargetBlock,
   prepareTargetBlock,
   wrapBareRun,
 } from '../../webview/editing/target-block';
-import { mountRoot } from './helpers/format-dom';
+import { createRange, markRange, mountRoot, readChildText, readElement, select } from './helpers/format-dom';
 
 /**
  * Creates an element representing an editor root.
@@ -34,6 +35,20 @@ function createCollapsedRange(container: Node, offset: number): Range {
 }
 
 const TABLE_HTML = '<table><tbody><tr><td>a</td></tr></tbody></table>';
+
+/**
+ * Selects a range and ensures a target block from the selection, the way a command does.
+ *
+ * @param root The editor root placed in the document.
+ * @param range The range to select.
+ * @returns The contents of the editor root, with the marks `[` and `]` around the selection that is left.
+ */
+function ensureFromSelection(root: HTMLElement, range: Range): string {
+  select(range);
+  ensureTargetBlock(root, readSelectionRange(root));
+  const left = readSelectionRange(root);
+  return left === undefined ? root.innerHTML : markRange(root, left);
+}
 
 describe('bare run wrapping', () => {
   it('leaves a table in place and wraps only following bare text in a paragraph with one line break', () => {
@@ -277,5 +292,89 @@ describe('ensuring a target block at a between-blocks position', () => {
     const target = ensureTargetBlock(root, createCollapsedRange(root.childNodes[1], 0));
 
     expect([root.innerHTML, target?.localName]).toEqual([`${TABLE}\n<p>para</p>`, 'p']);
+  });
+});
+
+describe('ensuring a target block beside a bare line', () => {
+  it('for a caret directly under the editor root right before or right after bare text, wraps the text in a paragraph and keeps the caret on the same side of it', () => {
+    const results = [1, 2].map((offset) => {
+      const root = mountRoot('<p>ab</p>cd<p>ef</p>');
+      return ensureFromSelection(root, createCollapsedRange(root, offset));
+    });
+
+    expect(results).toEqual(['<p>ab</p>\n<p>[]cd</p><p>ef</p>', '<p>ab</p>\n<p>cd[]</p><p>ef</p>']);
+  });
+
+  it('for a caret right before or right after a bare image, wraps the image in a paragraph and keeps the caret on the same side of it', () => {
+    const results = [1, 2].map((offset) => {
+      const root = mountRoot('<p>ab</p><img><p>ef</p>');
+      return ensureFromSelection(root, createCollapsedRange(root, offset));
+    });
+
+    expect(results).toEqual(['<p>ab</p>\n<p>[]<img></p><p>ef</p>', '<p>ab</p>\n<p><img>[]</p><p>ef</p>']);
+  });
+
+  it('keeps a range from right before a bare line to right after it over the same contents', () => {
+    const root = mountRoot('<p>ab</p>cd<p>ef</p>');
+
+    const result = ensureFromSelection(root, createRange(root, 1, root, 2));
+
+    expect(result).toBe('<p>ab</p>\n<p>[cd]</p><p>ef</p>');
+  });
+
+  it('beside HTML comments, takes the line that touches the caret, and without one the closest line before it, then the one after it', () => {
+    const cases: readonly { readonly html: string; readonly offset: number }[] = [
+      { html: 'ab<!--x-->cd', offset: 1 },
+      { html: 'ab<!--x-->cd', offset: 2 },
+      { html: 'ab<!--x--><!--y-->cd', offset: 2 },
+      { html: '<p>ab</p><!--x--><!--y-->cd', offset: 2 },
+    ];
+
+    const results = cases.map(({ html, offset }) => {
+      const root = mountRoot(html);
+      return ensureFromSelection(root, createCollapsedRange(root, offset));
+    });
+
+    expect(results).toEqual([
+      '\n<p>ab[]</p><!--x-->cd',
+      'ab<!--x-->\n<p>[]cd</p>',
+      '\n<p>ab[]</p><!--x--><!--y-->cd',
+      '<p>ab</p><!--x--><!--y-->\n<p>[]cd</p>',
+    ]);
+  });
+
+  it('for a caret inside the whitespace between a paragraph and an HTML comment before a bare line, wraps the line, not the whitespace', () => {
+    const root = mountRoot('<p>ab</p>\n<!--x-->cd');
+
+    const result = ensureFromSelection(root, createCollapsedRange(readChildText(root, 1), 1));
+
+    expect(result).toBe('<p>ab</p>\n<!--x-->\n<p>[]cd</p>');
+  });
+
+  it('beside an inline element that holds only a paragraph, ensures nothing and leaves the tree unchanged, since a paragraph around it would come apart when the file is reopened', () => {
+    const html = `${TABLE_HTML}<ins><p>b</p></ins>`;
+    const root = mountRoot(html);
+
+    const target = ensureTargetBlock(root, createCollapsedRange(root, 1));
+
+    expect([target, root.innerHTML]).toEqual([undefined, html]);
+  });
+});
+
+describe('deleting a range from a bare line into the next paragraph', () => {
+  it('deletes only the selected characters and joins the rest, as between two paragraphs, whether the range starts inside the line or right before it', () => {
+    const starts: readonly ((root: Element) => [Node, number])[] = [
+      (root) => [readChildText(root, 1), 1],
+      (root) => [root, 1],
+    ];
+
+    const results = starts.map((readStart) => {
+      const root = mountRoot('<p>ab</p>cd<p>ef</p>');
+      const last = readChildText(readElement(root, 'p:last-of-type'), 0);
+      prepareTargetBlock(root, createRange(...readStart(root), last, 1), undefined, true);
+      return root.innerHTML;
+    });
+
+    expect(results).toEqual(['<p>ab</p>\n<p>cf</p>', '<p>ab</p><p>f</p>']);
   });
 });
