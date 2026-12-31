@@ -132,8 +132,8 @@ import { CopiedIcon, registerCopyButton, requestCopy } from '../ui/copy-button';
 import { registerPdfExportButton, requestPdfExport } from '../ui/pdf-export-button';
 import { registerDetailsButton } from '../ui/details-button';
 import { registerDiagramButton } from '../ui/diagram-button';
-import { attachDiagramClick, openDiagramDialog } from '../ui/diagram-dialog';
-import type { DiagramDialogPorts } from '../ui/diagram-dialog';
+import { attachDiagramClick, openDiagramDialog, openDiagramInsertDialog } from '../ui/diagram-dialog';
+import type { DiagramDialogPorts, DiagramInsertDialogPorts } from '../ui/diagram-dialog';
 import { DIAGRAM_ZOOM_ELEMENT_ID, attachDiagramZoom } from '../ui/diagram-zoom';
 import type { DiagramZoom } from '../ui/diagram-zoom';
 import { labelEditorRoot } from '../ui/editor-root-label';
@@ -865,6 +865,11 @@ function mountInitialDocument(message: InitializeMessage, view: Window, channel:
     localizer,
     reportDiagnostic: (detail) => postDiagnostic(channel, detail),
   };
+  const diagramInsertPorts: DiagramInsertDialogPorts = {
+    blockPorts: blockCommandPorts,
+    openDialog: (spec) => viewShell.actionDialog.open(spec),
+    localizer,
+  };
   // A diagram in a comment field opens with the ports of the field, so that the dialog's result goes back into it.
   const openDiagram = (block: Element): void => {
     const field = commentThread?.readFieldAt(block);
@@ -912,7 +917,15 @@ function mountInitialDocument(message: InitializeMessage, view: Window, channel:
       hasShortcut: (event) => shortcutReceiver?.hasShortcut(event) === true,
     });
     registerTableButton(attached, tablePicker);
-    registerDiagramButton(attached, activeBlockCommandPorts, openDiagram);
+    // While the user writes in a comment field, the diagram goes into the field, as the image does.
+    registerDiagramButton(attached, () => {
+      const editing = readActiveFieldEditing();
+      if (editing !== undefined) {
+        editing.openDiagramInsertDialog();
+        return;
+      }
+      void openDiagramInsertDialog(diagramInsertPorts);
+    });
     // The floating menu is built from the items registered up to this point, so register before it.
     // The link item is copied into the floating menu as well, so it too is registered before the menu is attached.
     registerLinkButton(attached, openLink);

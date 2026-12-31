@@ -556,6 +556,20 @@ test.describe('matching markdown-style autoformat', () => {
       .toEqual(['\n<blockquote><p>ab</p>\n\n<hr>\n<p><br></p></blockquote>\n', true]);
   });
 
+  test('typing "---" in the paragraph that Enter makes after a heading in the title of a collapsible section, then pressing Enter, leaves it as text and starts the next paragraph', async ({ page }) => {
+    await openEditor(page, '\n<details open="">\n<summary><h3>ab</h3></summary>\n<p>cd</p>\n</details>\n');
+    await focusEditor(page);
+    await placeCaret(page, { selector: `${EDITOR_ROOT} summary h3`, childIndex: 0, offset: 2 });
+    await page.keyboard.press('Enter');
+
+    await page.keyboard.type('---');
+    await page.keyboard.press('Enter');
+
+    expect(await readBodyHtml(page)).toBe(
+      '\n<details open="">\n<summary><h3>ab</h3>\n<p>---</p>\n<p><br></p></summary>\n<p>cd</p>\n</details>\n',
+    );
+  });
+
   test('typing ">tip " at the start of a paragraph of an alert blockquote holding paragraphs leaves it as text and keeps the alert', async ({ page }) => {
     await openEditor(page, '\n<blockquote data-alert="note"><p>ab</p>\n<p>cd</p></blockquote>\n');
     await focusEditor(page);

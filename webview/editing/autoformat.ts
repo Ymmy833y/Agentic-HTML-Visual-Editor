@@ -7,6 +7,7 @@ import { BLOCK_KIND, isConvertibleBlock } from './block-format';
 import { placeCaret, placeCaretAtStart } from './caret';
 import { readCellRun } from './cell-wrap';
 import type { CellRun } from './cell-wrap';
+import { isInsideSummary } from './details-section';
 import type { DiagnosticReporter, InputRuleResult } from './input-dispatcher';
 import { isBareBlockquote, keepEmptyLastLine, selectCaretLine } from './quote-code-block';
 
@@ -44,6 +45,14 @@ export interface AutoformatEntry {
    * of a bare blockquote.
    */
   readonly skipsInsideQuote?: boolean;
+
+  /**
+   * Whether the entry is left out in a block inside the title of a collapsible section. Left out, it is not.
+   *
+   * Set on the horizontal rule entry. Nothing is inserted into a title, so its operation would only remove the marker
+   * typed there. The marker stays as text instead, the same as in a title that holds no block.
+   */
+  readonly skipsInsideTitle?: boolean;
 
   /**
    * Called after the caret has been placed at the start of the block (on a line of a bare blockquote, where the line
@@ -177,11 +186,13 @@ export class AutoformatTable {
     const marker = normalizeMarker(text, commit);
     // A blockquote is the alert target of itself, so only a block inside one has another element as its target.
     const insideQuote = findAlertTarget(block, root) !== block;
+    const insideTitle = isInsideSummary(block, root);
     const entry = this.entries.find(
       (candidate) => candidate.commit === commit
         && candidate.marker === marker
         && (!quoteLine || candidate.matchesQuoteLine === true)
-        && !(insideQuote && candidate.skipsInsideQuote === true),
+        && !(insideQuote && candidate.skipsInsideQuote === true)
+        && !(insideTitle && candidate.skipsInsideTitle === true),
     );
     if (entry === undefined) {
       return undefined;
@@ -288,7 +299,7 @@ export function createAutoformatEntries(ports: BlockCommandPorts): AutoformatEnt
       skipsInsideQuote: true,
     })),
     { ...createEntry('enter', '```', { kind: 'convert', to: BLOCK_KIND.codeBlock }), matchesQuoteLine: true },
-    { ...createEntry('enter', '---', { kind: 'horizontalRule' }), matchesQuoteLine: true },
+    { ...createEntry('enter', '---', { kind: 'horizontalRule' }), matchesQuoteLine: true, skipsInsideTitle: true },
   ];
 }
 

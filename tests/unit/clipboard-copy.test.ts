@@ -4,7 +4,7 @@ import {
   CUT_EDIT_KIND,
   handleCopy,
   handleCut,
-  readTargetRange,
+  readTargetSelection,
   writeClipboardContent,
 } from '../../webview/editing/clipboard-copy';
 import type { ClipboardCopyPorts } from '../../webview/editing/clipboard-copy';
@@ -143,7 +143,7 @@ describe('handling copy', () => {
 
     handleCopy(event, root, createPorts(record));
 
-    expect([readTargetRange(root, event), event.defaultPrevented]).toEqual([undefined, false]);
+    expect([readTargetSelection(root, event), event.defaultPrevented]).toEqual([undefined, false]);
   });
 });
 

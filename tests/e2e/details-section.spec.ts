@@ -20,6 +20,7 @@ import {
   placeCaret,
   readBodyHtml,
   readRecord,
+  readTextBox,
 } from './helpers/editing';
 import { getOutboundMessages, sendToWebview } from './helpers/page';
 
@@ -470,6 +471,43 @@ test.describe('inserting a collapsible section', () => {
     // stays in place, as the line after the collapsible section.
     expect(await readBodyHtml(page))
       .toBe('\n\n<details open="">\n<summary><br></summary>\n<p><br></p>\n</details>\n<p><br></p>');
+  });
+
+  test('changes nothing from pressing the horizontal rule, collapsible-section and table items with the caret in a heading that the title holds', async ({ page }) => {
+    const body = '\n<details open="">\n<summary><h3>title</h3></summary>\n<p>body</p>\n</details>\n';
+    await openEditor(page, body);
+    await focusEditor(page);
+    await placeCaret(page, { selector: `${TITLE} h3`, childIndex: 0, offset: 2 });
+
+    await pressToolbarItem(page, TOOLBAR_SLOT.horizontalRule);
+    const afterRule = await readBodyHtml(page);
+    await pressToolbarItem(page, TOOLBAR_SLOT.details);
+    const afterSection = await readBodyHtml(page);
+    await pressToolbarItem(page, TOOLBAR_SLOT.table);
+    await page.locator(`${TOOLBAR} [role="grid"] [role="gridcell"] >> nth=0`).click();
+
+    expect([afterRule, afterSection, await readBodyHtml(page)]).toEqual([body, body, body]);
+  });
+
+  test('changes nothing from pressing the horizontal rule, collapsible-section and table items with a selection from beside a table, over a collapsible section, into bare text', async ({ page }) => {
+    const body = '\n<table><tbody><tr><td>ab</td></tr></tbody></table>\n<details open="">\n<summary>title</summary>\n<p>body</p>\n</details>\ncd\n';
+    await openEditor(page, body);
+    await focusEditor(page);
+    await placeCaret(page, { selector: `${EDITOR_ROOT} td`, childIndex: 0, offset: 2 });
+    await page.keyboard.press('ArrowRight');
+    const text = await readTextBox(page, '\ncd');
+    await page.keyboard.down('Shift');
+    await page.mouse.click(text.right - 1, (text.top + text.bottom) / 2);
+    await page.keyboard.up('Shift');
+
+    await pressToolbarItem(page, TOOLBAR_SLOT.horizontalRule);
+    const afterRule = await readBodyHtml(page);
+    await pressToolbarItem(page, TOOLBAR_SLOT.details);
+    const afterSection = await readBodyHtml(page);
+    await pressToolbarItem(page, TOOLBAR_SLOT.table);
+    await page.locator(`${TOOLBAR} [role="grid"] [role="gridcell"] >> nth=0`).click();
+
+    expect([afterRule, afterSection, await readBodyHtml(page)]).toEqual([body, body, body]);
   });
 
   test('has exactly one settled edit unit reach the host for one insert', async ({ page }) => {

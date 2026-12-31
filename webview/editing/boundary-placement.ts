@@ -1,5 +1,5 @@
 import { isDiagramSource } from '../diagram/diagram-source';
-import { BLOCK_TAG_NAMES, hasBlockChild, isHtmlWhitespaceOnly } from './block';
+import { BLOCK_TAG_NAMES, hasBlockChild, isEmptyBlock, isHtmlWhitespaceOnly } from './block';
 import { findTrailingPreBreak } from './caret';
 import type { TrailingPreBreak } from './caret';
 import { findDetailsTitle, isDetailsOpen } from './details-section';
@@ -11,6 +11,10 @@ import type { NodeBoundary } from '../selection/selection-position';
 
 /** The edge of an element at which to look for a visible position. */
 export type VisibleEdge = 'first' | 'last';
+
+// Element names whose empty elements still have a box: a marker, cell padding or the background of a code block. The
+// caret shows in them without a `br`.
+const EMPTY_BOX_TAG_NAMES: ReadonlySet<string> = new Set(['li', 'td', 'th', 'pre', 'code']);
 
 /**
  * Returns the visible position inside a structure that is nearest from outside (the placement). Changes neither the tree nor the selection.
@@ -134,6 +138,70 @@ export function findChildrenEdge(parent: Element, children: readonly ChildNode[]
     }
   }
   return undefined;
+}
+
+/**
+ * Returns the first or last position in a node where the caret shows. Changes neither the tree nor the selection.
+ *
+ * `findVisibleEdge` falls back to the start of a block without visible children. In a block that holds only diagrams or
+ * horizontal rules, and in an empty paragraph without a `br`, the caret does not show there, and the browser puts typed
+ * text somewhere else, even into the hidden source of a diagram. Such a block is passed over for the next part of the
+ * node, so that an item or a cell without a place for the caret does not hide the ones after it.
+ *
+ * @param node The node to look in.
+ * @param edge The edge to look for.
+ * @returns The position, or `undefined` if the caret shows nowhere in the node.
+ */
+export function findCaretEdge(node: ChildNode, edge: VisibleEdge): NodeBoundary | undefined {
+  const parent = node.parentElement;
+  const position = parent === null ? undefined : findChildrenEdge(parent, [node], edge);
+  if (position === undefined || !(node instanceof Element) || showsCaret(position)) {
+    return position;
+  }
+  for (const part of listShownParts(node, edge)) {
+    const found = findCaretEdge(part, edge);
+    if (found !== undefined) {
+      return found;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Lists the parts of an element to look in one by one, in the order they show. The body of a closed details section does
+ * not show, so it is left out.
+ *
+ * @param element The element.
+ * @param edge The edge to start from.
+ * @returns The cells of a table, the title of a details section followed by its open body, or the children of any other
+ *   element. In reverse for `last`.
+ */
+function listShownParts(element: Element, edge: VisibleEdge): ChildNode[] {
+  let parts: ChildNode[] = [...element.childNodes];
+  if (element.localName === 'table') {
+    parts = listCellsInTableOrder(element);
+  } else if (element.localName === 'details') {
+    const title = findDetailsTitle(element);
+    const body = isDetailsOpen(element) ? parts.filter((child) => child !== title) : [];
+    parts = title === undefined ? body : [title, ...body];
+  }
+  return edge === 'first' ? parts : parts.reverse();
+}
+
+/**
+ * Determines whether the caret shows at a position found at the edge of a node.
+ *
+ * @param position The position.
+ * @returns `true` in text, next to a `br` or an image, and in an empty element that has a box of its own.
+ */
+function showsCaret(position: NodeBoundary): boolean {
+  const { container, offset } = position;
+  if (!(container instanceof Element)) {
+    return true;
+  }
+  const beside = [container.childNodes[offset - 1], container.childNodes[offset]];
+  return beside.some((node) => node instanceof Element && (node.localName === 'br' || node.localName === 'img'))
+    || (EMPTY_BOX_TAG_NAMES.has(container.localName) && isEmptyBlock(container));
 }
 
 /**

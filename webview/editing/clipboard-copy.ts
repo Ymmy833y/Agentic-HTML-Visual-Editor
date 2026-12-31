@@ -75,7 +75,7 @@ export function attachClipboardCopy(root: HTMLElement, ports: ClipboardCopyPorts
  * @param event A copy or cut event.
  * @returns The range of the target selection, or `undefined` if the selection is not a target.
  */
-export function readTargetRange(root: Element, event: ClipboardEvent): Range | undefined {
+export function readTargetSelection(root: Element, event: ClipboardEvent): Range | undefined {
   if (event.clipboardData === null) {
     return undefined;
   }
@@ -95,7 +95,7 @@ export function readTargetRange(root: Element, event: ClipboardEvent): Range | u
  * @param ports The listener ports. Only the diagnostic port is used.
  */
 export function handleCopy(event: ClipboardEvent, root: Element, ports: ClipboardCopyPorts): void {
-  const range = readTargetRange(root, event);
+  const range = readTargetSelection(root, event);
   if (range === undefined) {
     return;
   }
@@ -120,7 +120,7 @@ export function handleCopy(event: ClipboardEvent, root: Element, ports: Clipboar
  * @param ports The listener ports.
  */
 export function handleCut(event: ClipboardEvent, root: Element, ports: ClipboardCopyPorts): void {
-  const range = readTargetRange(root, event);
+  const range = readTargetSelection(root, event);
   if (range === undefined) {
     return;
   }

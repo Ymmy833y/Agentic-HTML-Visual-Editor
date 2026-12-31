@@ -110,6 +110,21 @@ describe('wrapping the bare runs of a cell', () => {
     expect([cell.innerHTML, result?.startParagraph]).toEqual(['<p>ab</p>\n<p>cd</p>', undefined]);
   });
 
+  it('wraps only the runs the covered range overlaps when it is given, and returns the end of the selection to the run it leaves bare', () => {
+    const root = mountTable('ab<p>cd</p>ef');
+    const cell = readElement(root, 'td');
+    const first = readChildText(cell, 0);
+    const last = readChildText(cell, 2);
+    const range = createRange(first, 1, last, 0);
+    const covered = createRange(first, 1, readChildText(readElement(cell, 'p'), 0), 2);
+    select(range);
+
+    wrapCellRuns(root, range, { changed: false }, covered);
+
+    const selection = window.getSelection();
+    expect([cell.innerHTML, selection?.focusNode === last, selection?.focusOffset]).toEqual(['\n<p>ab</p><p>cd</p>ef', true, 0]);
+  });
+
   it('inserts one line break and a placeholder paragraph before the whitespace when the start is in the whitespace between a list and a table, and reports that it was inserted where there was no run', () => {
     const table = '<table><tbody><tr><td>x</td></tr></tbody></table>';
     const root = mountTable(`<ul><li>a</li></ul>\n${table}`);

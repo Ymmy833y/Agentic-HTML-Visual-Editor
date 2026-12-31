@@ -98,6 +98,83 @@ describe('deleting a diagram', () => {
       '<p><br></p>',
     ]);
   });
+
+  it('puts the caret past the diagram left next to it, at the start of the block after it or else at the end of the block before it', () => {
+    const followed = mountRoot('<pre class="mermaid">graph TD</pre>\n<pre class="mermaid">pie</pre>\n<p>cd</p>');
+    removeDiagram(createPorts(followed).ports, followed.querySelectorAll('pre')[0]);
+    const afterCaret = readCaret();
+    const preceded = mountRoot('<p>ab</p>\n<pre class="mermaid">pie</pre>\n<pre class="mermaid">graph TD</pre>');
+    removeDiagram(createPorts(preceded).ports, preceded.querySelectorAll('pre')[1]);
+
+    expect([afterCaret, readCaret()]).toEqual([
+      { node: readChildText(readElement(followed, 'p'), 0), offset: 0 },
+      { node: readChildText(readElement(preceded, 'p'), 0), offset: 2 },
+    ]);
+  });
+
+  it('puts the caret in the first item with text of the list after it, or in the last cell with text of the table before it, past the ones that hold only a diagram', () => {
+    const diagram = '<pre class="mermaid">pie</pre>';
+    const followed = mountRoot(`<pre class="mermaid">graph TD</pre>\n<ul><li>${diagram}</li><li>ab</li></ul>`);
+    removeDiagram(createPorts(followed).ports, readElement(followed, 'pre'));
+    const afterCaret = readCaret();
+    const preceded = mountRoot(
+      `<table><tbody><tr><td>cd</td><td>${diagram}</td></tr></tbody></table>\n<pre class="mermaid">graph TD</pre>`,
+    );
+    removeDiagram(createPorts(preceded).ports, readElement(preceded, ':scope > pre'));
+
+    expect([afterCaret, readCaret()]).toEqual([
+      { node: readChildText(followed.querySelectorAll('li')[1], 0), offset: 0 },
+      { node: readChildText(readElement(preceded, 'td'), 0), offset: 2 },
+    ]);
+  });
+
+  it('leaves an empty paragraph with the caret in its place when only diagrams are left next to it', () => {
+    const root = mountRoot('<pre class="mermaid">graph TD</pre>\n<blockquote><pre class="mermaid">pie</pre></blockquote>');
+
+    removeDiagram(createPorts(root).ports, readElement(root, 'pre'));
+
+    expect([root.innerHTML, readCaret()]).toEqual([
+      '<p><br></p>\n<blockquote><pre class="mermaid">pie</pre></blockquote>',
+      { node: readElement(root, 'p'), offset: 0 },
+    ]);
+  });
+
+  it('puts the caret at the end of the title of a closed collapsible section before it, not in the hidden body', () => {
+    const root = mountRoot('<details><summary>ab</summary><p>cd</p></details>\n<pre class="mermaid">graph TD</pre>');
+
+    removeDiagram(createPorts(root).ports, readElement(root, 'pre'));
+
+    expect(readCaret()).toEqual({ node: readChildText(readElement(root, 'summary'), 0), offset: 2 });
+  });
+
+  it('does not put the caret past a horizontal rule or an image outside any block', () => {
+    const root = mountRoot('<p>ab</p>\n<pre class="mermaid">graph TD</pre>\n<hr>\n<p>cd</p>');
+    removeDiagram(createPorts(root).ports, readElement(root, 'pre'));
+    const beforeCaret = readCaret();
+    const enclosed = mountRoot('<p>ab</p>\n<img alt="i">\n<pre class="mermaid">graph TD</pre>\n<hr>\n<p>cd</p>');
+    removeDiagram(createPorts(enclosed).ports, readElement(enclosed, 'pre'));
+
+    expect([beforeCaret, enclosed.innerHTML]).toEqual([
+      { node: readChildText(readElement(root, 'p'), 0), offset: 2 },
+      '<p>ab</p>\n<img alt="i">\n<p><br></p>\n<hr>\n<p>cd</p>',
+    ]);
+  });
+
+  it('puts the caret in text outside any block when bold text, a link or a comment holds it, and not on the side of text that no element holds', () => {
+    const removeBefore = (inline: string): unknown => {
+      const root = mountRoot(`<p>ab</p>\n<pre class="mermaid">graph TD</pre>\n${inline}`);
+      removeDiagram(createPorts(root).ports, readElement(root, 'pre'));
+      const { node, offset } = readCaret();
+      return [node?.textContent, offset];
+    };
+
+    expect([
+      '<strong>cd</strong>',
+      '<a href="a.html">cd</a>',
+      '<comment id="c-a1b2c3d4">cd</comment>',
+      'cd',
+    ].map(removeBefore)).toEqual([['cd', 0], ['cd', 0], ['cd', 0], ['ab', 2]]);
+  });
 });
 
 describe('finding the diagram next to the caret', () => {

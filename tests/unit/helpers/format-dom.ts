@@ -83,3 +83,79 @@ export function select(range: Range): void {
   selection?.removeAllRanges();
   selection?.addRange(range);
 }
+
+/**
+ * Puts contents into the document and selects the part between the marks `[` and `]`, which are taken out.
+ *
+ * @param html The contents of the editor root. Each mark appears once, in text.
+ * @returns The editor root placed in the document.
+ */
+export function mountSelection(html: string): HTMLElement {
+  const root = mountRoot(html);
+  const range = document.createRange();
+  const start = takeMark(root, '[');
+  range.setStart(start.node, start.offset);
+  // Taking the end mark out can remove the text that holds the start. The live range follows that by itself.
+  const end = takeMark(root, ']');
+  range.setEnd(end.node, end.offset);
+  select(range);
+  return root;
+}
+
+/**
+ * Writes a range as marks. Changes neither the tree nor the range.
+ *
+ * @param root The editor root.
+ * @param range A range inside the editor root.
+ * @returns The contents of the editor root, with `[` at the start of the range and `]` at its end.
+ */
+export function markRange(root: Element, range: Range): string {
+  const copy = createRoot('');
+  copy.append(...[...root.childNodes].map((child) => child.cloneNode(true)));
+  const findCopy = (node: Node): Node => {
+    if (node === root || node.parentNode === null) {
+      return copy;
+    }
+    return findCopy(node.parentNode).childNodes[[...node.parentNode.childNodes].findIndex((child) => child === node)];
+  };
+
+  const start = createRange(
+    findCopy(range.startContainer),
+    range.startOffset,
+    findCopy(range.endContainer),
+    range.endOffset,
+  );
+  const end = start.cloneRange();
+  end.collapse(false);
+  end.insertNode(document.createTextNode(']'));
+  start.insertNode(document.createTextNode('['));
+  return copy.innerHTML;
+}
+
+/**
+ * Takes a mark out of the text of the editor root.
+ *
+ * @param root The editor root.
+ * @param mark The mark.
+ * @returns The position the mark was at.
+ */
+function takeMark(root: Element, mark: string): { readonly node: Node; readonly offset: number } {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+    const offset = node instanceof Text ? node.data.indexOf(mark) : -1;
+    if (!(node instanceof Text) || offset < 0) {
+      continue;
+    }
+    node.deleteData(offset, 1);
+    const parent = node.parentNode;
+    if (node.data.length > 0 || parent === null) {
+      return { node, offset };
+    }
+    // Parsing never leaves an empty text behind, so a text that held only the mark goes away with it.
+    const text = node;
+    const index = [...parent.childNodes].findIndex((child) => child === text);
+    text.remove();
+    return { node: parent, offset: index };
+  }
+  throw new Error(`mark not found: ${mark}`);
+}

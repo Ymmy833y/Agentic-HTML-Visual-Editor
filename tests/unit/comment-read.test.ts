@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  findAnnotatedTextEnd,
   findCommentAt,
   findCommentById,
   findCommentsInRange,
@@ -10,7 +11,7 @@ import {
   isInAnnotatedText,
   readCommentEntries,
 } from '../../webview/editing/comment-read';
-import { createRange, mountRoot, readChildText, readElement } from './helpers/format-dom';
+import { createRange, markRange, mountRoot, readChildText, readElement } from './helpers/format-dom';
 
 describe('Finding the comment that contains a position', () => {
   it('returns the comment from a position inside its annotated text', () => {
@@ -60,6 +61,67 @@ describe('Checking whether a position is inside the annotated text', () => {
 
     // The boundary just after the comment has the parent paragraph as its container.
     expect(isInAnnotatedText(readElement(root, 'p'), readElement(root, 'comment'))).toBe(false);
+  });
+});
+
+describe('Finding the end of the annotated text from an entry', () => {
+  /**
+   * Finds the end of the annotated text from a node.
+   *
+   * @param html The contents of the editor root.
+   * @param readNode Returns the node to start from.
+   * @returns The contents of the editor root with the mark `[]` at the end, or `undefined` when there is none.
+   */
+  function markAnnotatedTextEnd(html: string, readNode: (root: Element) => Node): string | undefined {
+    const root = mountRoot(html);
+    const end = findAnnotatedTextEnd(readNode(root), root);
+    return end === undefined
+      ? undefined
+      : markRange(root, createRange(end.container, end.offset, end.container, end.offset));
+  }
+
+  it('returns the end of the annotated text from the body, from a reply itself, and from the whitespace between and after the entries', () => {
+    const entries = '<comment-body>x</comment-body>\n<comment-reply>y</comment-reply>\n';
+    const nodes: ((root: Element) => Node)[] = [
+      (root) => readChildText(readElement(root, 'comment-body'), 0),
+      (root) => readElement(root, 'comment-reply'),
+      (root) => readChildText(readElement(root, 'comment'), 2),
+      (root) => readChildText(readElement(root, 'comment'), 4),
+    ];
+
+    const found = nodes.map((readNode) => markAnnotatedTextEnd(`<p><comment id="c">ab${entries}</comment></p>`, readNode));
+
+    expect(found).toEqual(nodes.map(() => `<p><comment id="c">ab[]${entries}</comment></p>`));
+  });
+
+  it('comes before a line break and indentation at the end of the annotated text, and after a space or a br there', () => {
+    const found = ['ab\n  ', '<b>ab</b>\n', 'ab ', '<b>ab</b> ', 'ab<br>', ''].map((annotated) => markAnnotatedTextEnd(
+      `<p><comment id="c">${annotated}<comment-body>x</comment-body></comment></p>`,
+      (root) => readChildText(readElement(root, 'comment-body'), 0),
+    ));
+
+    expect(found).toEqual(['ab[]\n  ', '<b>ab</b>[]\n', 'ab []', '<b>ab</b> []', 'ab<br>[]', '[]'].map(
+      (annotated) => `<p><comment id="c">${annotated}<comment-body>x</comment-body></comment></p>`,
+    ));
+  });
+
+  it('returns nothing from the annotated text, from the whitespace before the first entry, and from text written after an entry', () => {
+    const html = '<p><comment id="c">ab<b>c</b>\n<comment-body>x</comment-body>de</comment></p>';
+
+    const found = [0, 2, 4].map((index) => (
+      markAnnotatedTextEnd(html, (root) => readChildText(readElement(root, 'comment'), index))
+    ));
+
+    expect(found).toEqual([undefined, undefined, undefined]);
+  });
+
+  it('returns the end of the outer annotated text from the annotated text of a comment written inside its body', () => {
+    const inner = '<comment id="i">x</comment>';
+
+    expect(markAnnotatedTextEnd(
+      `<p><comment id="o">ab<comment-body>${inner}</comment-body></comment></p>`,
+      (root) => readChildText(readElement(root, '#i'), 0),
+    )).toBe(`<p><comment id="o">ab[]<comment-body>${inner}</comment-body></comment></p>`);
   });
 });
 

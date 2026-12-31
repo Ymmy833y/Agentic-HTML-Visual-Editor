@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  findCaretEdge,
   findListTailStructure,
   findStructurePlacement,
   findVisibleEdge,
@@ -146,6 +147,78 @@ describe('visible positions inside an element', () => {
     const text = readChildText(readElement(root, 'p'), 0);
 
     expect(findVisibleEdge(readElement(root, 'p'), 'last')).toEqual({ container: text, offset: 2 });
+  });
+});
+
+describe('positions where the caret shows', () => {
+  it('returns the first and last position of the text in a block, and the positions around an image outside any block', () => {
+    const root = createRoot('<p>ab</p><img alt="i">');
+    const text = readChildText(readElement(root, 'p'), 0);
+
+    expect([...root.childNodes].map((node) => [findCaretEdge(node, 'first'), findCaretEdge(node, 'last')])).toEqual([
+      [{ container: text, offset: 0 }, { container: text, offset: 2 }],
+      [{ container: root, offset: 1 }, { container: root, offset: 2 }],
+    ]);
+  });
+
+  it('returns undefined for a diagram, a horizontal rule, a block holding only one of them, and an empty paragraph without a br', () => {
+    const root = createRoot(
+      '<pre class="mermaid">graph TD</pre><hr>'
+      + '<blockquote><pre class="mermaid">graph TD</pre></blockquote><blockquote><hr></blockquote><p></p>',
+    );
+
+    expect([...root.childNodes].map((node) => [findCaretEdge(node, 'first'), findCaretEdge(node, 'last')]))
+      .toEqual(Array.from({ length: 5 }, () => [undefined, undefined]));
+  });
+
+  it('returns the start of an empty paragraph with a br, and of an empty item, cell and code block, which show without one', () => {
+    const root = createRoot(
+      '<p><br></p><ul><li></li></ul><table><tbody><tr><td></td></tr></tbody></table><pre><code></code></pre>',
+    );
+
+    expect([...root.childNodes].map((node) => findCaretEdge(node, 'first'))).toEqual(
+      ['p', 'li', 'td', 'code'].map((name) => ({ container: readElement(root, name), offset: 0 })),
+    );
+  });
+
+  it('goes on to the next items of a list and the next cells of a table while they hold only a diagram, and to the previous ones from the end', () => {
+    const diagram = '<pre class="mermaid">graph TD</pre>';
+    const root = createRoot(
+      `<ul><li>${diagram}</li><li>${diagram}</li><li>ab</li><li>${diagram}</li></ul>`
+      + `<table><tbody><tr><td>${diagram}</td><td>cd</td></tr><tr><td>${diagram}</td><td>${diagram}</td></tr></tbody></table>`,
+    );
+    const item = readChildText(root.querySelectorAll('li')[2], 0);
+    const cell = readChildText(root.querySelectorAll('td')[1], 0);
+
+    expect([...root.childNodes].map((node) => [findCaretEdge(node, 'first'), findCaretEdge(node, 'last')])).toEqual([
+      [{ container: item, offset: 0 }, { container: item, offset: 2 }],
+      [{ container: cell, offset: 0 }, { container: cell, offset: 2 }],
+    ]);
+  });
+
+  it('goes on in the same way in a list or a table that is inside a blockquote, an item or a cell', () => {
+    const diagram = '<pre class="mermaid">graph TD</pre>';
+    const table = `<table><tbody><tr><td>${diagram}</td><td>ab</td></tr></tbody></table>`;
+    const root = createRoot(
+      `<blockquote><ul><li>${diagram}</li><li>ab</li></ul></blockquote>`
+      + `<ul><li>${diagram}<ul><li>${diagram}</li><li>ab</li></ul></li><li>cd</li></ul>`
+      + `<table><tbody><tr><td>${table}</td><td>cd</td></tr></tbody></table>`,
+    );
+
+    expect([...root.childNodes].map((node) => findCaretEdge(node, 'first')?.container.textContent))
+      .toEqual(['ab', 'ab', 'ab']);
+  });
+
+  it('returns undefined for a list and a table that hold only diagrams, and for a closed details section whose title holds only a diagram', () => {
+    const diagram = '<pre class="mermaid">graph TD</pre>';
+    const root = createRoot(
+      `<ul><li>${diagram}</li><li>${diagram}</li></ul>`
+      + `<table><tbody><tr><td>${diagram}</td><td>${diagram}</td></tr></tbody></table>`
+      + `<details><summary>${diagram}</summary><p>ab</p></details>`,
+    );
+
+    expect([...root.childNodes].map((node) => [findCaretEdge(node, 'first'), findCaretEdge(node, 'last')]))
+      .toEqual(Array.from({ length: 3 }, () => [undefined, undefined]));
   });
 });
 

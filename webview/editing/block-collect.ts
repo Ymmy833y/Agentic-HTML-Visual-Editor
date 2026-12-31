@@ -80,13 +80,25 @@ export function readCurrentBlock(root: Element): Element | undefined {
  * @returns The first node of each bare run, in document order.
  */
 export function collectBareRunHeads(parent: Element, range: Range): Node[] {
-  const heads: Node[] = [];
+  return collectBareRuns(parent, range).map((run) => run[0]);
+}
+
+/**
+ * Returns the nodes of each bare run overlapping the range, one list per run.
+ *
+ * The first node alone cannot tell a block that an inline element of the run holds from a block after the run.
+ *
+ * @param parent The parent of the runs (the editor root or a cell).
+ * @param range The selection range.
+ * @returns The nodes of each bare run, in document order. No list is empty.
+ */
+export function collectBareRuns(parent: Element, range: Range): Node[][] {
+  const runs: Node[][] = [];
   let run: Node[] = [];
 
   const close = (): void => {
-    const head = run[0];
-    if (head !== undefined && hasRunContent(run) && run.some((node) => range.intersectsNode(node))) {
-      heads.push(head);
+    if (hasRunContent(run) && run.some((node) => range.intersectsNode(node))) {
+      runs.push(run);
     }
     run = [];
   };
@@ -99,7 +111,7 @@ export function collectBareRunHeads(parent: Element, range: Range): Node[] {
     close();
   }
   close();
-  return heads;
+  return runs;
 }
 
 /**

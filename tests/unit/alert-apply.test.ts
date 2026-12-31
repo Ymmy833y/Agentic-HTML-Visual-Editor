@@ -97,6 +97,15 @@ describe('applying an alert', () => {
     ]);
   });
 
+  it('leaves a diagram as it is, and still turns the paragraph selected with it into an alert', () => {
+    const root = createRoot('<p>ab</p><pre class="mermaid">graph TD</pre>');
+    const targets = [readElement(root, 'p'), readElement(root, 'pre')];
+
+    applyAlert(targets, 'note', { changed: false }, root);
+
+    expect(root.innerHTML).toBe('<blockquote data-alert="note">ab</blockquote><pre class="mermaid">graph TD</pre>');
+  });
+
   it('changes the alert of the blockquote around a paragraph inside it rather than nesting a new blockquote', () => {
     expect(applyTo('<blockquote data-alert="note"><p>ab</p></blockquote>', 'p', 'tip')).toEqual({
       html: '<blockquote data-alert="tip"><p>ab</p></blockquote>',

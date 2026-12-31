@@ -187,6 +187,15 @@ describe('splitting the lines of a bare blockquote into paragraphs', () => {
       .toEqual(['<p>ab</p>\n<p><br></p>\n<p>cd</p>', true, 0, true]);
   });
 
+  it('puts the end of a range that covers an empty last line after its br, so that the range still covers it', () => {
+    const { quote, points } = split(
+      '<blockquote>ab<br><br></blockquote>',
+      (element) => createRange(readChildText(element, 0), 0, element, 2),
+    );
+
+    expect([quote.innerHTML, points.end]).toEqual(['<p>ab</p>\n<p><br></p>', { node: quote.children[1], offset: 1 }]);
+  });
+
   it('uses the trailing br as the placeholder of an empty last line', () => {
     const { quote } = split(
       '<blockquote>ab<br><br></blockquote>',
