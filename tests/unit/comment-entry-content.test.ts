@@ -64,6 +64,17 @@ describe('Copying entry content into the shape of a field', () => {
         + '<p><br></p><p>five</p>');
   });
 
+  it('the empty line after a line break at the end of bold text becomes an empty paragraph without the bold', () => {
+    expect(copyHtml('a\n<strong>b\n</strong>\nc')).toBe('<p>a</p><p><strong>b</strong></p><p><br></p><p>c</p>');
+  });
+
+  it('a line that holds only what shows nothing, such as an HTML comment, keeps it and gets a br', () => {
+    expect([
+      copyHtml('a\n<!--c-->\nb'),
+      copyHtml('a\n<strong> </strong>\nb'),
+    ]).toEqual(['<p>a</p><p><!--c--><br></p><p>b</p>', '<p>a</p><p><strong> </strong><br></p><p>b</p>']);
+  });
+
   it('an entry in the block form gives the blocks of its template, and an inline run between them becomes a paragraph', () => {
     expect(copyHtml('<template>\n<h2>title</h2>\n<ul><li>a</li></ul>\n</template>')).toBe('<h2>title</h2><ul><li>a</li></ul>');
     expect(copyHtml('<h2>title</h2>\n<em>x</em> y\n<hr>')).toBe('<h2>title</h2><p><em>x</em> y</p><hr>');
@@ -84,6 +95,21 @@ describe('Copying entry content into the shape of a field', () => {
 describe('Turning what a field holds into entry content', () => {
   it('paragraphs without attributes are written in the line form, joined by line breaks, with an empty paragraph as an empty line', () => {
     expect(writeHtml('<p>one <strong>two</strong></p>\n<p><br></p><p>three<br>four</p>')).toBe('one <strong>two</strong>\n\nthree\nfour');
+  });
+
+  it('the br that ends a paragraph is not written as a line break, because it opens no line', () => {
+    expect([
+      writeHtml('<p>a</p><p><a name="x"></a><br></p><p>b</p>'),
+      writeHtml('<p>a<br><br></p><p>b</p>'),
+      writeHtml('<p><strong>a<br></strong><br></p><p>b</p>'),
+    ]).toEqual(['a\n<a name="x"></a>\nb', 'a\n\nb', '<strong>a\n</strong>\nb']);
+  });
+
+  it('an element that holds nothing but the br that ends a paragraph is not written either', () => {
+    expect([
+      writeHtml('<p>a</p><p><strong><br></strong></p><p>b</p>'),
+      writeHtml('<p>a<br><span style="color: red"><br></span></p><p>b</p>'),
+    ]).toEqual(['a\n\nb', 'a\n\nb']);
   });
 
   it('a heading, a list, a table or a paragraph with attributes makes the content one template of blocks, each after a line break', () => {

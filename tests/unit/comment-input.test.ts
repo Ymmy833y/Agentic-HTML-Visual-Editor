@@ -105,15 +105,15 @@ describe('Input rule for comment edges and comment-crossing ranges', () => {
   });
 
   it('when no target block can be ensured for a comment-crossing range, returns "consumed" without changing the tree', () => {
-    // A range starting between bare runs directly under the editor root cannot ensure a target block.
-    const html = 'ab<comment id="c">cd<comment-body>n</comment-body></comment>';
+    // No target block can be ensured for a range that starts directly under the editor root beside an inline element holding a paragraph.
+    const html = '<ins><p>ab</p></ins><p><comment id="c">cd<comment-body>n</comment-body></comment></p>';
     const root = mountRoot(html);
     const rule = createCommentInputRule(createHooks(), () => undefined);
 
     const result = rule({
       event: new InputEvent('beforeinput', { inputType: 'insertText', data: 'x', cancelable: true }),
       root,
-      range: createRange(root, 1, readChildText(readElement(root, 'comment'), 0), 1),
+      range: createRange(root, 0, readChildText(readElement(root, 'comment'), 0), 1),
     });
 
     expect([result, root.innerHTML]).toEqual(['consumed', html]);

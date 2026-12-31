@@ -1,5 +1,5 @@
 import { COMMENT_ATTRIBUTE, COMMENT_TAG_NAME } from '../../common/index';
-import { INLINE_RUN_TAG_NAMES, findBlock, isHtmlWhitespaceOnly } from './block';
+import { INLINE_RUN_TAG_NAMES, findBlock, isHtmlWhitespaceOnly, isRunMember } from './block';
 import type { BlockRewriteProgress } from './block-format';
 import { readSelectionRange } from './caret';
 import { createCommentId } from './comment-id';
@@ -294,7 +294,7 @@ function readCreationPlace(root: Element, range: Range): CommentCreation | undef
 
   const first = readRootChild(root, range.startContainer, range.startOffset, 'start');
   const last = readRootChild(root, range.endContainer, range.endOffset, 'end');
-  for (let node: Node | null = first; node !== null && isRunMember(node); node = node.nextSibling) {
+  for (let node = first; isRunMember(node); node = node.nextSibling) {
     if (node === last) {
       return 'inBareRun';
     }
@@ -320,16 +320,6 @@ function readRootChild(root: Element, container: Node, offset: number, side: 'st
     child = parent;
   }
   return child.parentNode === root ? child : null;
-}
-
-/**
- * Returns whether the node belongs in a bare run.
- *
- * @param node The node to check.
- * @returns `true` for text or a phrasing content element.
- */
-function isRunMember(node: Node): boolean {
-  return node instanceof Text || (node instanceof Element && INLINE_RUN_TAG_NAMES.has(node.localName));
 }
 
 /**

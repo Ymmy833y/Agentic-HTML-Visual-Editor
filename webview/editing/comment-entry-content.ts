@@ -1,6 +1,6 @@
 import { COMMENT_ENTRY_BLOCK_TAG_NAME, COMMENT_TAG_NAME } from '../../common/index';
 import { quarantineUnsafeAttributes } from '../document/attribute-sanitizer';
-import { removeEditingArtifacts } from '../document/editing-artifact';
+import { findTrailingBreak, removeEditingArtifacts } from '../document/editing-artifact';
 import { createInverseTransformedCopy } from '../document/inverse-transform';
 import { isDiagramSource } from '../diagram/diagram-source';
 import { BLOCK_SEPARATOR_TEXT, INLINE_RUN_TAG_NAMES, isEmptyBlock, isHtmlWhitespaceOnly } from './block';
@@ -101,6 +101,12 @@ export function toEntryContent(source: Element | DocumentFragment, document: Doc
         content.append('\n');
       }
       if (block instanceof Element && !isEmptyBlock(block)) {
+        // The br that a paragraph ends with opens no line, so a line break written for it would add an empty one. An
+        // element that holds nothing else goes with it, because it would be left as an editing artifact.
+        const trailingBreak = findTrailingBreak(block);
+        if (trailingBreak !== undefined) {
+          removeWithEmptyAncestors(trailingBreak, block);
+        }
         content.append(document.importNode(block, true));
         unwrapLast(content);
       }
@@ -197,7 +203,7 @@ function wrapRuns(nodes: readonly ChildNode[], document: Document): Element[] {
 /**
  * Turns inline content into one paragraph per line, in place.
  *
- * A line ends at a line break in the text and at a `br`. A paragraph that holds nothing gets a placeholder `br`, as an
+ * A line ends at a line break in the text and at a `br`. A paragraph that shows nothing gets a placeholder `br`, as an
  * empty block of the document does, so that the empty line keeps its height.
  *
  * @param container The element whose children are the inline content.
@@ -227,9 +233,14 @@ function splitIntoParagraphs(container: Element): void {
   container.replaceChildren(...lines.map((line) => {
     const paragraph = document.createElement('p');
     paragraph.append(line);
+    // Extracting leaves an empty text in an element that the line ends inside of, which would keep the element.
+    paragraph.normalize();
     removeEmptyElements(paragraph);
     if (isEmptyBlock(paragraph)) {
       paragraph.replaceChildren(document.createElement('br'));
+    } else if (isEntryContentBlank(paragraph)) {
+      // What shows nothing, such as an HTML comment, is kept, but gives the line no height.
+      paragraph.append(document.createElement('br'));
     }
     return paragraph;
   }));

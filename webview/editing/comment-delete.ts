@@ -1,5 +1,5 @@
 import { COMMENT_TAG_NAME } from '../../common/index';
-import { INLINE_RUN_TAG_NAMES, containsNode, findBlock, isHtmlWhitespaceOnly, isInsidePre } from './block';
+import { containsNode, findBlock, isHtmlWhitespaceOnly, isInsidePre, isRunMember } from './block';
 import type { BlockRewriteProgress } from './block-format';
 import { deleteRangeKeepingNodes } from './block-merge';
 import { placeCaret } from './caret';
@@ -383,38 +383,35 @@ function readRunAt(block: Element, position: NodeBoundary): ChildNode[] {
   let member: ChildNode | null;
   if (position.container === block) {
     const before = block.childNodes[position.offset - 1] ?? null;
-    member = isRunMember(before) ? before : block.childNodes[position.offset] ?? null;
+    member = isRunMemberOrComment(before) ? before : block.childNodes[position.offset] ?? null;
   } else {
     member = [...block.childNodes].find((child) => child.contains(position.container)) ?? null;
   }
-  if (!isRunMember(member)) {
+  if (!isRunMemberOrComment(member)) {
     return [];
   }
   let first = member;
-  while (isRunMember(first.previousSibling)) {
+  while (isRunMemberOrComment(first.previousSibling)) {
     first = first.previousSibling;
   }
   const run: ChildNode[] = [];
-  for (let current: ChildNode | null = first; isRunMember(current); current = current.nextSibling) {
+  for (let current: ChildNode | null = first; isRunMemberOrComment(current); current = current.nextSibling) {
     run.push(current);
   }
   return run;
 }
 
 /**
- * Returns whether a node belongs in a run.
+ * Returns whether a node belongs in a run here.
  *
- * Elements are counted with the same set as the bare runs that ensuring a target wraps, so a run ends where the block children begin.
- * HTML comments belong in it too: they render nothing, so the text on both sides of one stays on the same line.
+ * Ensuring a target ends a bare run at an HTML comment. Here a comment belongs in the run too: it renders nothing, so the text on both
+ * sides of one stays on the same line.
  *
  * @param node The node to inspect.
- * @returns `true` for text, an HTML comment, or an element that belongs in a run.
+ * @returns `true` for a node that belongs in a bare run, or an HTML comment.
  */
-function isRunMember(node: ChildNode | null): node is ChildNode {
-  if (node instanceof Text || node instanceof Comment) {
-    return true;
-  }
-  return node instanceof Element && INLINE_RUN_TAG_NAMES.has(node.localName);
+function isRunMemberOrComment(node: ChildNode | null): node is ChildNode {
+  return node instanceof Comment || isRunMember(node);
 }
 
 /**

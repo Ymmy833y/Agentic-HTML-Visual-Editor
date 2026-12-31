@@ -590,6 +590,26 @@ test.describe('Enter inside a bare blockquote', () => {
       .toBe('\n<blockquote>ab<strong>cd<br></strong></blockquote>\n<p><br></p>\n');
   });
 
+  for (const { name, attribute } of [
+    { name: 'blockquote', attribute: '' },
+    { name: 'alert', attribute: ' data-alert="note"' },
+  ]) {
+    test(`puts what is typed on the next line outside the comment after one Enter at the end of a comment that ends a bare ${name}`, async ({ page }) => {
+      const comment = '<comment id="c">abcd<comment-body>note</comment-body></comment>';
+      await openEditor(page, `\n<blockquote${attribute}>${comment}</blockquote>\n`);
+      await focusEditor(page);
+      await placeCaret(page, { selector: `${QUOTE} comment`, childIndex: 0, offset: 4 });
+      const before = await readQuoteHeight(page);
+
+      await page.keyboard.press('Enter');
+      const grew = await readQuoteHeight(page) > before;
+      await page.keyboard.type('X');
+
+      expect([grew, await readCurrentForm(page)])
+        .toEqual([true, `\n<blockquote${attribute}>${comment}<br>X</blockquote>\n`]);
+    });
+  }
+
   test('deletes the range and inserts an in-block break for Enter with a range selected inside a bare blockquote', async ({ page }) => {
     await openEditor(page, QUOTE_BODY);
     await selectInElement(page, QUOTE, 1, 3);

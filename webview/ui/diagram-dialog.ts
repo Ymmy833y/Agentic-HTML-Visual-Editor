@@ -108,8 +108,8 @@ export async function openDiagramInsertDialog(ports: DiagramInsertDialogPorts): 
     if (result.confirmed) {
       // The dialog returns the selection by its position in the serialized body, which is the same for the start or the
       // end of a bare run and for the position beside the run, directly inside the editor root. It returns the latter,
-      // where no diagram can go. The checked range still points into the tree, because a document replacement cancels
-      // the dialog.
+      // which is not the position that was checked. The checked range still points into the tree, because a document
+      // replacement cancels the dialog.
       if (checked !== undefined) {
         applySelection(
           { container: checked.startContainer, offset: checked.startOffset },

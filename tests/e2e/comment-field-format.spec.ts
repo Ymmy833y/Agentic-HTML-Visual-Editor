@@ -517,6 +517,28 @@ test.describe('Formatting in a comment field', () => {
     expect([paragraphs, await page.locator(LAST_REPLY).innerHTML()]).toEqual([['one', 'two'], 'one\ntwo']);
   });
 
+  test('deleting the text after a bookmark pasted into the reply field leaves one empty line, and Enter writes and shows the reply with that one empty line', async ({ page }) => {
+    await openCommentEditor(page, HUMAN_COMMENT);
+    await typeReply(page, 'a');
+    await page.keyboard.press('Shift+Enter');
+    await paste(page, { 'text/html': '<p><a name="s"></a>bc</p><p>d</p>', 'text/plain': 'bc\n\nd' });
+    await expect(page.locator(`${REPLY_FIELD} > p`)).toHaveText(['a', 'bc', 'd']);
+    // From after the d to the end of the line above it.
+    await page.keyboard.press('ArrowLeft');
+    await page.keyboard.press('ArrowLeft');
+
+    await page.keyboard.press('Backspace');
+    await page.keyboard.press('Backspace');
+    const paragraphs = await page.locator(`${REPLY_FIELD} > p`).allTextContents();
+    await page.keyboard.press('Enter');
+
+    expect([
+      paragraphs,
+      await page.locator(LAST_REPLY).innerHTML(),
+      await page.locator(`${POPUP} .comment-popup-entry`).last().innerHTML(),
+    ]).toEqual([['a', '', 'd'], 'a\n<a name="s"></a>\nd', '<p>a</p><p><br></p><p>d</p>']);
+  });
+
   test('Ctrl+Shift+V after Backspace merges an empty line made with Shift+Enter in the reply field puts the text at the start of the line', async ({ page }) => {
     await openCommentEditor(page, HUMAN_COMMENT);
     await typeReply(page, '');
