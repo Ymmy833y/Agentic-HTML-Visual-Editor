@@ -25,6 +25,23 @@ export interface CapturedSelection {
   readonly text: string;
 }
 
+/** An encoded position after remapping. */
+export interface RemappedPosition extends EncodedPosition {
+  /**
+   * `true` when the place of the caret is gone and the edge of a line stands for it. No caret was at that edge, which
+   * can be anywhere in the markup, so restoring may move the position.
+   */
+  readonly clamped?: true;
+}
+
+/** An encoded selection after remapping. */
+export interface RemappedSelection {
+  /** The start position. */
+  readonly start: RemappedPosition;
+  /** The end position. */
+  readonly end: RemappedPosition;
+}
+
 /**
  * Converts a character offset to a line number and an offset within that line.
  *

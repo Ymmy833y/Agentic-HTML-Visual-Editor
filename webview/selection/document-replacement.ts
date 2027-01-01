@@ -1,7 +1,7 @@
 import type { BodyOutput } from '../document/serialization-state';
-import type { EncodedSelection } from '../../common/index';
 import { remapSelection } from './position-remap';
 import { captureSelection } from './selection-capture';
+import type { RemappedSelection } from './selection-position';
 import { restoreSelection } from './selection-restore';
 
 /**
@@ -90,7 +90,7 @@ export function replaceDocumentPreservingSelection(
  */
 export function replaceDocumentRestoringSelection(
   text: string,
-  selection: EncodedSelection | null,
+  selection: RemappedSelection | null,
   ports: DocumentReplacementPorts,
 ): boolean {
   const root = ports.readEditorRoot();

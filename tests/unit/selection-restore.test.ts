@@ -59,6 +59,14 @@ describe('candidate boundary index', () => {
     expect(buildIndex(root).text).toBe(currentForm(root));
   });
 
+  it('contains a string matching the current form of a tree whose entry holds blocks in a template', () => {
+    const root = buildRoot(
+      '<p><comment>ab<comment-body><template>\n<ul><li>one</li></ul>\n</template></comment-body></comment>cd</p>',
+    );
+
+    expect(buildIndex(root).text).toBe(currentForm(root));
+  });
+
   it('orders candidate character offsets in document order', () => {
     const index = buildIndex(buildRoot('<p>ab</p><p>cd</p>'));
     const sorted = [...index.offsets].sort((left, right) => left - right);
@@ -98,6 +106,31 @@ describe('finding boundaries from character offsets', () => {
     const boundary = findBoundaryAtOffset(index, '<p><img'.length);
 
     expect(toLiveBoundary(index, boundary)).toEqual({ container: paragraph, offset: 0 });
+  });
+
+  it('clamps a character offset inside a template to the boundary before the template', () => {
+    const root = buildRoot('<p>ab<template><b>one</b></template>cd</p>');
+    const index = buildIndex(root);
+    const paragraph = root.children[0];
+
+    // Within the content of the template, which does not belong to its child nodes.
+    const boundary = findBoundaryAtOffset(index, '<p>ab<template><b>o'.length);
+
+    expect(toLiveBoundary(index, boundary)).toEqual({ container: paragraph, offset: 1 });
+  });
+
+  it.each([
+    ['line form', 'one\ntwo'],
+    ['block form', '<template>\n<ul><li>one</li></ul>\n</template>'],
+  ])('clamps a character offset inside an entry in %s to the boundary before the entry', (_form, content) => {
+    const root = buildRoot(`<p><comment>ab<comment-body>${content}</comment-body></comment>cd</p>`);
+    const index = buildIndex(root);
+    const comment = root.children[0].children[0];
+
+    // The start of the last line, where a caret after the comment is clamped when its line changes.
+    const boundary = findBoundaryAtOffset(index, index.text.lastIndexOf('\n') + 1);
+
+    expect(toLiveBoundary(index, boundary)).toEqual({ container: comment, offset: 1 });
   });
 
   it('clamps a character offset inside an end tag after the element last child', () => {

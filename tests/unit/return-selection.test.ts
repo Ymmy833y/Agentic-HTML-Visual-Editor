@@ -78,6 +78,23 @@ describe('refreshing and remapping the return selection', () => {
       .toEqual([['ab', 1], true]);
   });
 
+  it('stays at the end of the annotated text when another remap follows the one for an added reply', () => {
+    const entries = '\n<comment-body>one</comment-body>\n<comment-reply>two</comment-reply>';
+    const root = mountRoot(`<p><comment>ab${entries}</comment>cd</p>`);
+    const text = readChildText(readElement(root, 'p'), 1);
+    select(createRange(text, 1, text, 1));
+    const selection = new ReturnSelection(root);
+    selection.capture();
+    const replied = `<p><comment>ab${entries}\n<comment-reply>three</comment-reply></comment>cd</p>`;
+    root.innerHTML = replied;
+    selection.remap(readCurrentForm(root));
+    root.innerHTML = `<p>new</p>\n${replied}`;
+
+    selection.remap(readCurrentForm(root));
+
+    expect(readStart(selection.readRange())).toEqual(['ab\n', 2]);
+  });
+
   it('discards the kept selection when the current form is empty or missing', () => {
     const root = mountRoot('<p>ab</p>');
     const text = readChildText(readElement(root, 'p'), 0);

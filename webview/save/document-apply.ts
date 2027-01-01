@@ -7,6 +7,7 @@ import { BLANK_OVERLAY_CONTENT } from '../ui/overlay-presenter';
 import type { OverlayPresenter } from '../ui/overlay-presenter';
 import type { DocumentApplyPreparation } from '../history/edit-transaction-controller';
 import type { HistorySelectionInput } from '../history/history-selection-remap';
+import type { RemappedSelection } from '../selection/selection-position';
 
 /** Recorded target endpoint and edit location, present only for a history application. */
 export interface HistoryApplyTarget {
@@ -61,10 +62,10 @@ export interface DocumentApplyPorts {
    * @param input Target endpoint full text and selection, candidate full text, and edit range.
    * @returns Selection on the candidate body, or `undefined` when it cannot be remapped.
    */
-  remapHistorySelection(input: HistorySelectionInput): EncodedSelection | undefined;
+  remapHistorySelection(input: HistorySelectionInput): RemappedSelection | undefined;
 
   /** Replaces the tree using the selection stored in edit history. */
-  replaceDocumentFromHistory(text: string, selection: EncodedSelection | null): boolean;
+  replaceDocumentFromHistory(text: string, selection: RemappedSelection | null): boolean;
 }
 
 /** Processed request id and the application outcome determined for it. */
