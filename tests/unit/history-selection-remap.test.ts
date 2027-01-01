@@ -65,9 +65,10 @@ describe('remapping a history selection onto the candidate', () => {
       editRange: { start: 4, count: 1 },
     });
 
+    // No caret was recorded there, so the position is marked like one that remapping clamped.
     expect(remapped).toEqual({
-      start: { line: 3, column: 0 },
-      end: { line: 3, column: 0 },
+      start: { line: 3, column: 0, clamped: true },
+      end: { line: 3, column: 0, clamped: true },
     });
   });
 

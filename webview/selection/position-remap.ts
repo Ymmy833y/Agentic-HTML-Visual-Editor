@@ -1,5 +1,5 @@
 import { diffLines, splitLines } from '../../common/index';
-import type { EncodedPosition, EncodedSelection } from './selection-position';
+import type { EncodedPosition, RemappedPosition, RemappedSelection } from './selection-position';
 
 /**
  * Remaps one position using the line diff between the old and new text.
@@ -11,16 +11,19 @@ import type { EncodedPosition, EncodedSelection } from './selection-position';
  * or to the start of the new first line if there is no preceding line. Providing every clamp target
  * ensures that any deletion position produces valid coordinates without throwing.
  *
+ * A clamped position is marked, because its coordinates alone do not show that no caret was there. A position clamped
+ * by an earlier remap stays marked.
+ *
  * @param position The position to remap.
  * @param oldLines The lines of the old text.
  * @param newLines The lines of the new text.
  * @returns The new position. A position beyond the line count is clamped to the end of the last line.
  */
 export function remapPosition(
-  position: EncodedPosition,
+  position: RemappedPosition,
   oldLines: readonly string[],
   newLines: readonly string[],
-): EncodedPosition {
+): RemappedPosition {
   let delta = 0;
 
   for (const segment of diffLines(oldLines, newLines)) {
@@ -33,21 +36,21 @@ export function remapPosition(
     }
 
     if (segment.second.count > 0) {
-      return { line: segment.second.start, column: 0 };
+      return { line: segment.second.start, column: 0, clamped: true };
     }
     if (segment.second.start === 0) {
-      return { line: 0, column: 0 };
+      return { line: 0, column: 0, clamped: true };
     }
     const previous = segment.second.start - 1;
-    return { line: previous, column: newLines[previous].length };
+    return { line: previous, column: newLines[previous].length, clamped: true };
   }
 
   const line = position.line + delta;
   if (line >= newLines.length) {
     const last = newLines.length - 1;
-    return { line: last, column: newLines[last].length };
+    return { line: last, column: newLines[last].length, clamped: true };
   }
-  return { line, column: position.column };
+  return { ...position, line };
 }
 
 /**
@@ -71,10 +74,10 @@ function isBefore(position: EncodedPosition, other: EncodedPosition): boolean {
  * @returns The new selection, or `undefined` when the new text is empty so the caller can use a safe position.
  */
 export function remapSelection(
-  selection: EncodedSelection,
+  selection: RemappedSelection,
   oldText: string,
   newText: string,
-): EncodedSelection | undefined {
+): RemappedSelection | undefined {
   if (newText.length === 0) {
     return undefined;
   }
