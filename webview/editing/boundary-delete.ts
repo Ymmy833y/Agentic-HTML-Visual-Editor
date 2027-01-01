@@ -1,7 +1,7 @@
-import { findBlock, isEmptyBlock, isHtmlWhitespaceOnly } from './block';
+import { findBlock, isHtmlWhitespaceOnly } from './block';
 import type { BlockCommandPorts } from './block-command';
 import type { BlockRewriteProgress } from './block-format';
-import { findMergeCandidate, removeWithSeparator } from './block-merge';
+import { findMergeCandidate, isEmptyLineBlock, removeWithSeparator } from './block-merge';
 import { findListTailStructure, findStructurePlacement } from './boundary-placement';
 import { isAtBlockEnd, isAtBlockStart, placeCaret } from './caret';
 import { clearCodeContents, isBlankCodeBlock, readCodeClearing, replaceBlankCodeBlock } from './code-block-guard';
@@ -250,8 +250,8 @@ export function removeEmptyBlock(empty: Element, progress: BlockRewriteProgress)
  *
  * @param element The element to inspect.
  * @returns `true` for a paragraph, heading, `div` or blockquote with only inline children whose content is whitespace and at most one `br`.
- *   List items are excluded because the list rules handle them.
+ *   The `br` may sit inside other elements. List items are excluded because the list rules handle them.
  */
 function isEmptyStandaloneBlock(element: Element): boolean {
-  return isTypableLine(element) && isEmptyBlock(element);
+  return isTypableLine(element) && isEmptyLineBlock(element);
 }

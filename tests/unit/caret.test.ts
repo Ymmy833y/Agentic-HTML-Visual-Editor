@@ -89,4 +89,38 @@ describe('checking the end of a block', () => {
 
     expect(isAtBlockEnd(createRange(text, 2, text, 2), item)).toBe(false);
   });
+
+  it('treats the empty last line as at the end when its line-end break sits inside format elements', () => {
+    const root = createRoot('<p><strong><em>ab<br><br></em></strong></p>');
+    const format = readElement(root, 'em');
+
+    expect(isAtBlockEnd(createRange(format, 2, format, 2), readElement(root, 'p'))).toBe(true);
+  });
+
+  it('treats the empty last line as at the end when whitespace of the HTML source follows its line-end break', () => {
+    const root = createRoot('<p>ab<br><br>\n</p>\n<ul><li><br>\n<ul><li>c</li></ul></li></ul>');
+    const paragraph = readElement(root, 'p');
+    const item = readElement(root, 'li');
+
+    expect([
+      isAtBlockEnd(createRange(paragraph, 2, paragraph, 2), paragraph),
+      isAtBlockEnd(createRange(item, 0, item, 0), item, readElement(item, 'ul')),
+    ]).toEqual([true, true]);
+  });
+
+  it('does not treat the position before an empty paragraph that ends a div as at the end of the div', () => {
+    const root = createRoot('<div>ab<p><br></p></div>');
+    const block = readElement(root, 'div');
+    const text = readChildText(block, 0);
+
+    expect(isAtBlockEnd(createRange(text, 2, text, 2), block)).toBe(false);
+  });
+
+  it('does not treat the position before an element drawn on its own as at the end, even when it holds only a br', () => {
+    const root = createRoot('<p>ab<button><br></button></p>');
+    const paragraph = readElement(root, 'p');
+    const text = readChildText(paragraph, 0);
+
+    expect(isAtBlockEnd(createRange(text, 2, text, 2), paragraph)).toBe(false);
+  });
 });

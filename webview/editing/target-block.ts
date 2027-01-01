@@ -6,8 +6,9 @@ import {
   isHtmlWhitespaceOnly,
   isRunMember,
 } from './block';
-import { deleteRangeContents } from './block-merge';
+import { collectRangeEnds, deleteRangeContents } from './block-merge';
 import { placeCaret, placeCaretAtStart } from './caret';
+import { doubleBreakAbove, keepEmptiedLine } from './caret-line';
 import type { EditingHooks, RangeDeleteKeep } from './editing-hooks';
 import { applyListRangeJoin, narrowToItemLine, readListRangeJoin } from './list-range-join';
 import { isEffectivelyEmpty, materializeBetweenBlocks, materializeParagraph, readNeighbors } from './materialization';
@@ -287,11 +288,16 @@ export function ensureTargetBlock(root: Element, range: Range | undefined): Elem
  * A range over list levels has its two ends joined into the line of the start item after the delete, and a range
  * over exactly one item line deletes only the content of that line.
  *
+ * When the delete is all the operation does, a caret line left with nothing visible stays as an empty line, and so does
+ * an empty line right above the range. Another operation puts its own content on the caret line, so before one the
+ * lines are left as the delete leaves them.
+ *
  * @param root The editor root.
  * @param range The selection range.
  * @param hooks The editing hooks.
  * @param pureDelete Whether the delete is all the operation does (a range delete with Backspace or Delete, or a cut).
- *   Only then does a whole-line delete take an item whose line holds nothing else away, with its line.
+ *   Only then does a whole-line delete take an item whose line holds nothing else away, with its line, and only then
+ *   is an emptied line kept.
  * @returns The target block after range deletion, or `undefined` when one cannot be ensured.
  */
 export function prepareTargetBlock(
@@ -312,10 +318,18 @@ export function prepareTargetBlock(
   if (join?.kind === 'line') {
     narrowToItemLine(range, join.line);
   }
+  // Read before the delete as well, to tell the elements that the delete empties from those that were already empty.
+  const rangeEnds = collectRangeEnds(range, root);
+  const addedBreak = pureDelete ? doubleBreakAbove(root, range) : undefined;
   const target = range.collapsed
     ? block
     : deleteRangeContents(range, root, block, collectRangeDeleteKeep(range, root, hooks));
-  return join === undefined ? target : applyListRangeJoin(join, range, root, target);
+  const result = join === undefined ? target : applyListRangeJoin(join, range, root, target);
+  addedBreak?.remove();
+  if (pureDelete) {
+    keepEmptiedLine(root, range, rangeEnds);
+  }
+  return result;
 }
 
 /**

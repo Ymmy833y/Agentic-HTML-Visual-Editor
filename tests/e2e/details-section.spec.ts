@@ -875,6 +875,37 @@ test.describe('protecting the title in an edit with a range selection', () => {
     expect([emptied, await page.locator(TITLE).innerHTML()]).toEqual(['<br>', 'Z']);
   });
 
+  test('deleting a range over all the text of a title in bold leaves the title empty with a placeholder, and the next character goes into the title, not the body', async ({ page }) => {
+    await openEditor(page, '\n<details open="">\n<summary><strong>title</strong></summary>\n<p>body</p>\n</details>\n');
+    await selectBetween(
+      page,
+      { selector: `${TITLE} > strong`, offset: 0 },
+      { selector: `${TITLE} > strong`, offset: 5 },
+    );
+
+    await page.keyboard.press('Delete');
+    const emptied = await page.locator(TITLE).innerHTML();
+    await page.keyboard.type('Z');
+
+    expect([emptied, await readBodyHtml(page)])
+      .toEqual(['<br>', '\n<details open="">\n<summary>Z</summary>\n<p>body</p>\n</details>\n']);
+  });
+
+  test('a second Delete after the last line of an indented title is selected and deleted leaves the body out of the title, and the next character goes into the emptied line', async ({ page }) => {
+    await openEditor(page, '\n<details open="">\n<summary>\n  ab<br>\n  cd\n</summary>\n<p>body</p>\n</details>\n');
+    await focusEditor(page);
+    await placeCaret(page, { selector: TITLE, childIndex: 2, offset: 3 });
+    await page.keyboard.press('Shift+ArrowRight');
+    await page.keyboard.press('Shift+ArrowRight');
+
+    await page.keyboard.press('Delete');
+    await page.keyboard.press('Delete');
+    await page.keyboard.type('Z');
+
+    expect(await readBodyHtml(page))
+      .toBe('\n<details open="">\n<summary>\n  ab<br>Z</summary>\n<p>body</p>\n</details>\n');
+  });
+
   test('leaves the title empty for Enter over the same range', async ({ page }) => {
     await openEditor(page, BODY);
     await selectBetween(

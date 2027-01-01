@@ -52,6 +52,12 @@ const HUMAN_COMMENT = '<p>x<comment id="c-1">ab<comment-body contenteditable="fa
 const AI_COMMENT = '<p>x<comment id="c-1">ab<comment-body contenteditable="false" data-author="ai" '
   + 'data-updated="2026-01-01T00:00:00.000Z">ai note</comment-body></comment>y</p><p id="tail">tail</p>';
 
+// A small image, and a comment whose human body has it alone on the first and on the last line.
+const IMAGE = '<img src="data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' width=\'20\' height=\'20\'/%3E" '
+  + 'alt="" width="20" height="20">';
+const IMAGE_LINES_COMMENT = `<p>x<comment id="c-1">ab<comment-body data-author="human">${IMAGE}\none\n${IMAGE}`
+  + '</comment-body></comment>y</p>';
+
 // A resolved comment with only a human body.
 const RESOLVED_COMMENT = '<p>x<comment id="c-1" data-resolved="">ab<comment-body data-author="human">note</comment-body>'
   + '</comment>y</p>';
@@ -596,6 +602,22 @@ test.describe('Drawing a thread', () => {
     expect(lines).toEqual(['one', 'two', '', '', 'three'].map((text) => [text, height]));
   });
 
+  test('an entry whose first and last lines hold only an image shows each of its lines on a line of its own', async ({ page }) => {
+    await openCommentEditor(page, IMAGE_LINES_COMMENT);
+
+    await openByClick(page);
+
+    const lines = await page.locator(`${POPUP} .comment-popup-entry > p`).evaluateAll((paragraphs) => paragraphs.map(
+      (paragraph, index) => [
+        paragraph.querySelectorAll('img').length,
+        paragraph.textContent,
+        index === 0
+          || paragraph.getBoundingClientRect().top >= paragraphs[index - 1].getBoundingClientRect().bottom,
+      ],
+    ));
+    expect(lines).toEqual([[1, '', true], [0, 'one', true], [1, '', true]]);
+  });
+
   test('in the three themes, the human and AI avatars get their author colors, and the pressed resolved toggle and the field border can be told apart from the background', async ({ page }) => {
     await openCommentEditor(
       page,
@@ -997,6 +1019,19 @@ test.describe('Managing inputs', () => {
     ]);
     expect([entry[0], entry[1], entry[2] !== '2026-01-01T00:00:00.000Z' && UPDATED_PATTERN.test(entry[2] ?? '')])
       .toEqual(['new', 'human', true]);
+  });
+
+  test('editing an entry whose first and last lines hold only an image keeps the line breaks next to the images in the saved content', async ({ page }) => {
+    await openCommentEditor(page, IMAGE_LINES_COMMENT);
+    await openByClick(page);
+    await entryButton(page, 0, 'commentThread.editEntry').click();
+    await expect(page.locator(EDIT_FIELD)).toBeFocused();
+
+    await page.keyboard.type('!');
+    await page.keyboard.press('Enter');
+
+    await expect(page.locator(EDIT_FIELD)).toHaveCount(0);
+    expect(await readBodyOutput(page)).toContain(`>${IMAGE}\none\n${IMAGE}!</comment-body>`);
   });
 
   test('pressing Enter without changes when editing an entry containing code sends no immediate edit notification and keeps the entry as it is', async ({ page }) => {

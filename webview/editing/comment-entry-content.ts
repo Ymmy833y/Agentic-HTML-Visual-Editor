@@ -19,6 +19,9 @@ const VOID_TAG_NAMES: ReadonlySet<string> = new Set(['area', 'br', 'hr', 'img', 
 const LEADING_WHITESPACE_PATTERN = /^[\t\n\f\r ]+/u;
 const TRAILING_WHITESPACE_PATTERN = /[\t\n\f\r ]+$/u;
 
+// A line break in the text of a paragraph, with the whitespace around it, which is displayed as one space together.
+const SOURCE_LINE_BREAK_PATTERN = /[\t\f\r ]*\n[\t\n\f\r ]*/gu;
+
 /**
  * Returns the node whose children are the content of an entry.
  *
@@ -83,8 +86,8 @@ export function copyEntryContent(entry: Element, document: Document): DocumentFr
  * The children go through the same inverse transform as a save, so that the entry keeps what the writer wrote rather
  * than what the view shows, and the editing artifacts are left out. When every block is a paragraph without
  * attributes, the content takes the line form: the paragraphs joined by line breaks in the text, which is what an
- * entry without blocks has always held. Otherwise it takes the block form: one `template` holding the blocks, each
- * after a line break.
+ * entry without blocks has always held, so a line break already in the text of a paragraph is written as a space.
+ * Otherwise it takes the block form: one `template` holding the blocks, each after a line break.
  *
  * @param source The node whose children are the blocks of a field.
  * @param document The document the content is made in.
@@ -107,6 +110,7 @@ export function toEntryContent(source: Element | DocumentFragment, document: Doc
         if (trailingBreak !== undefined) {
           removeWithEmptyAncestors(trailingBreak, block);
         }
+        joinSourceLines(block);
         content.append(document.importNode(block, true));
         unwrapLast(content);
       }
@@ -263,19 +267,52 @@ function findLineBreak(container: Element): Text | undefined {
 }
 
 /**
- * Drops the HTML whitespace at one end of inline content, walking in until visible text is found. Elements left empty
- * go too.
+ * Drops the HTML whitespace at one end of inline content, walking in until something visible is found. Elements left
+ * empty go too.
+ *
+ * Whitespace beyond an image is not at the end: a line break there separates the line of the image from the next one.
  *
  * @param container The element whose children are the content.
  * @param side The end to trim.
  */
 function trimEdge(container: Element, side: 'start' | 'end'): void {
   for (let text = findEdgeText(container, side); text !== undefined; text = findEdgeText(container, side)) {
+    if (hasContentBeside(text, container, side)) {
+      return;
+    }
     text.data = text.data.replace(side === 'start' ? LEADING_WHITESPACE_PATTERN : TRAILING_WHITESPACE_PATTERN, '');
-    if (text.data !== '' || hasContentBeside(text, container, side)) {
+    if (text.data !== '') {
       return;
     }
     removeWithEmptyAncestors(text, container);
+  }
+}
+
+/**
+ * Turns the source line breaks of a paragraph into spaces, in place.
+ *
+ * Pasted HTML keeps the line breaks its source was wrapped at. The field shows each as a space, but the line form
+ * separates lines by them, so written as they are they would add lines the writer never saw. At an end of the paragraph
+ * and next to a `br` they show nothing, so no space is written there either.
+ *
+ * @param paragraph The paragraph to be written as a line.
+ */
+function joinSourceLines(paragraph: Element): void {
+  const isLineEnd = (sibling: ChildNode | null): boolean =>
+    sibling === null || (sibling instanceof Element && sibling.localName === 'br');
+  const walker = paragraph.ownerDocument.createTreeWalker(paragraph, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+    if (!(node instanceof Text)) {
+      continue;
+    }
+    const { data } = node;
+    const isDirect = node.parentNode === paragraph;
+    const opensLine = isDirect && isLineEnd(node.previousSibling);
+    const closesLine = isDirect && isLineEnd(node.nextSibling);
+    node.data = data.replace(SOURCE_LINE_BREAK_PATTERN, (match: string, offset: number) => {
+      const isAtLineEnd = (opensLine && offset === 0) || (closesLine && offset + match.length === data.length);
+      return isAtLineEnd ? '' : ' ';
+    });
   }
 }
 

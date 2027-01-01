@@ -1,8 +1,9 @@
 import { COMMENT_TAG_NAME } from '../../common/index';
-import { containsNode, findBlock, isHtmlWhitespaceOnly, isInsidePre, isRunMember } from './block';
+import { containsNode, findBlock, isHtmlWhitespaceOnly } from './block';
 import type { BlockRewriteProgress } from './block-format';
 import { deleteRangeKeepingNodes } from './block-merge';
 import { placeCaret } from './caret';
+import { readLineAt } from './caret-line';
 import { readDeletionExtent } from './code-block-guard';
 import { isCommentTouchingRange, readCommentEdge, readCommentEdgePosition, readPartialComments } from './comment-edge';
 import type { CommentEdge, CommentEdgeSide } from './comment-edge';
@@ -318,32 +319,18 @@ function readOutsideNeighbor(edge: CommentEdge | undefined): CommentOutsideNeigh
 /**
  * Puts a placeholder break at the end of the line holding a position when nothing visible is left on it, not counting entries.
  *
- * Entries are not displayed, so a line left with only entries has no height and looks gone. The line is the part of the run after the last
- * break before the position: the content of block children, such as the nested list of an item, and the text before a break are on other
- * lines and do not keep this one. A break after the position counts as visible content, because it already gives the line its height.
- * Inside `pre` no placeholder is put, because the break would land outside `code` and change the shape of the code block.
+ * Entries are not displayed, so a line left with only entries has no height and looks gone. A break after the position counts as visible
+ * content, because it already gives the line its height. Inside `pre` no placeholder is put, because the break would land outside `code`
+ * and change the shape of the code block.
  *
  * @param root The editor root.
  * @param position The position the caret is placed at after deleting. It stays before the placeholder.
  */
 function fillEntryOnlyLine(root: Element, position: NodeBoundary): void {
-  if (isInsidePre(position.container, root)) {
+  const line = readLineAt(root, position);
+  if (line === undefined) {
     return;
   }
-  const run = readRunAt(findBlock(position.container, root) ?? root, position);
-  const first = run.at(0);
-  const last = run.at(-1);
-  if (first === undefined || last === undefined) {
-    return;
-  }
-  const line = root.ownerDocument.createRange();
-  line.setStartBefore(first);
-  line.setEnd(position.container, position.offset);
-  const previous = run.flatMap((node) => readLineBreaks(node)).filter((element) => containsNode(line, element)).at(-1);
-  if (previous !== undefined) {
-    line.setStartAfter(previous);
-  }
-  line.setEndAfter(last);
   const content = line.cloneContents();
   for (const entry of content.querySelectorAll(`${COMMENT_TAG_NAME.body}, ${COMMENT_TAG_NAME.reply}`)) {
     entry.remove();
@@ -351,67 +338,8 @@ function fillEntryOnlyLine(root: Element, position: NodeBoundary): void {
   if (!isHtmlWhitespaceOnly(content.textContent ?? '') || content.querySelector(VISIBLE_ELEMENT_SELECTOR) !== null) {
     return;
   }
-  last.after(root.ownerDocument.createElement('br'));
-}
-
-/**
- * Returns the line breaks in a node of a run, in document order. Changes neither the tree nor the selection.
- *
- * Breaks in entries are left out, because entries are not displayed and their breaks end no line.
- *
- * @param node The node of the run.
- * @returns The `br` elements.
- */
-function readLineBreaks(node: ChildNode): Element[] {
-  if (!(node instanceof Element)) {
-    return [];
-  }
-  const breaks: Element[] = node.localName === 'br' ? [node] : [...node.querySelectorAll('br')];
-  return breaks.filter((element) => element.closest(`${COMMENT_TAG_NAME.body}, ${COMMENT_TAG_NAME.reply}`) === null);
-}
-
-/**
- * Returns the run of the block's children around a position, in document order. Changes neither the tree nor the selection.
- *
- * A child that is neither text, an HTML comment nor an inline element, such as a block child or a `summary`, ends the run.
- *
- * @param block The block holding the position, or the editor root.
- * @param position The position.
- * @returns The nodes of the run. Empty when no child at the position belongs in a run.
- */
-function readRunAt(block: Element, position: NodeBoundary): ChildNode[] {
-  let member: ChildNode | null;
-  if (position.container === block) {
-    const before = block.childNodes[position.offset - 1] ?? null;
-    member = isRunMemberOrComment(before) ? before : block.childNodes[position.offset] ?? null;
-  } else {
-    member = [...block.childNodes].find((child) => child.contains(position.container)) ?? null;
-  }
-  if (!isRunMemberOrComment(member)) {
-    return [];
-  }
-  let first = member;
-  while (isRunMemberOrComment(first.previousSibling)) {
-    first = first.previousSibling;
-  }
-  const run: ChildNode[] = [];
-  for (let current: ChildNode | null = first; isRunMemberOrComment(current); current = current.nextSibling) {
-    run.push(current);
-  }
-  return run;
-}
-
-/**
- * Returns whether a node belongs in a run here.
- *
- * Ensuring a target ends a bare run at an HTML comment. Here a comment belongs in the run too: it renders nothing, so the text on both
- * sides of one stays on the same line.
- *
- * @param node The node to inspect.
- * @returns `true` for a node that belongs in a bare run, or an HTML comment.
- */
-function isRunMemberOrComment(node: ChildNode | null): node is ChildNode {
-  return node instanceof Comment || isRunMember(node);
+  line.collapse(false);
+  line.insertNode(root.ownerDocument.createElement('br'));
 }
 
 /**

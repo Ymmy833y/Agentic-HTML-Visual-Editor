@@ -1891,3 +1891,21 @@ test.describe('table operations', () => {
     expect(results).toEqual([expected, expected]);
   });
 });
+
+test.describe('delete inside a cell', () => {
+  test('selecting and deleting the last line of a cell keeps it as an empty line, and the next character goes into it', async ({ page }) => {
+    await openTableEditor(page, '\n<table>\n<tbody>\n<tr><td>ab<br>cd</td><td>ef</td></tr>\n</tbody>\n</table>\n');
+    const cell = cellAt(1, 1);
+    await selectRange(
+      page,
+      { selector: cell, childIndex: 2, offset: 0 },
+      { selector: cell, childIndex: 2, offset: 2 },
+    );
+
+    await page.keyboard.press('Delete');
+    const emptied = await page.locator(cell).innerHTML();
+    await page.keyboard.type('Z');
+
+    expect([emptied, await page.locator(cell).innerHTML()]).toEqual(['ab<br><br>', 'ab<br>Z']);
+  });
+});

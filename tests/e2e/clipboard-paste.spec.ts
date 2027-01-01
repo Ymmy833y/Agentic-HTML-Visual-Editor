@@ -755,6 +755,15 @@ test.describe('inserting the fragment', () => {
     expect(await readBodyHtml(page)).toBe('\n<p>X</p>\n<p>ab</p>\n<p>Y</p>');
   });
 
+  test('pasting a heading fragment into the empty last line of a bold paragraph keeps the empty line above the heading', async ({ page }) => {
+    await openPasteEditor(page, '<p><strong>ab<br><br></strong></p>');
+    await placeCaretAt(page, at(`${EDITOR_ROOT} strong`, 2));
+
+    await dispatchPaste(page, { 'text/plain': 'X', 'text/html': '<h2>X</h2>' });
+
+    expect(await readBodyHtml(page)).toBe('<p><strong>ab<br><br></strong></p>\n<h2>X</h2>');
+  });
+
   test('pasting a heading and paragraph fragment into an empty paragraph replaces the empty paragraph with the fragment blocks', async ({ page }) => {
     await openPasteEditor(page, '<p>a</p>\n<p><br></p>\n<p>b</p>');
     await placeCaretAt(page, at(`${EDITOR_ROOT} p + p`, 0));

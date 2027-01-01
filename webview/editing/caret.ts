@@ -1,7 +1,21 @@
+import { BLOCK_DISPLAY_TAG_NAMES, findTrailingBreak } from '../document/editing-artifact';
 import { isHtmlWhitespaceOnly } from './block';
 
 // Elements other than non-whitespace text that count as visible content. Only these and text are inspected.
 const VISIBLE_CONTENT_SELECTOR = 'img, br, comment';
+
+// Elements that are drawn whatever they hold, so what is inside one is not on a line of the block around it.
+const SELF_DRAWN_TAG_NAMES: ReadonlySet<string> = new Set([
+  'audio',
+  'button',
+  'canvas',
+  'math',
+  'meter',
+  'progress',
+  'select',
+  'svg',
+  'video',
+]);
 
 // Comment annotation bodies and replies. They are not part of the document flow, so the search for the last character of pre content does not descend into them.
 const COMMENT_TEXT_TAG_NAMES: ReadonlySet<string> = new Set(['comment-body', 'comment-reply']);
@@ -211,11 +225,35 @@ export function isAtBlockEnd(range: Range, block: Element, boundary?: Node): boo
 
   // A trailing placeholder is not a break authored by the user; it only provides empty-line height.
   // Its presence therefore does not mean the caret is before the end.
-  const last = rest.lastChild;
+  const last = pre === null ? findLineEndBreak(rest) : rest.lastChild;
   if (last instanceof Element && last.localName === 'br') {
     last.remove();
   }
   return !hasVisibleContent(rest, pre !== null);
+}
+
+/**
+ * Returns the `br` that ends the last line of a block, when the block ends with one.
+ *
+ * It shows no line of its own. It may sit inside other inline elements and may be followed by the whitespace of the HTML
+ * source, because neither changes what is displayed. The last `br` of a block child, such as the empty paragraph a
+ * `div` ends with, keeps the line of that child, so it does not count. Neither does one inside an element that is drawn
+ * on its own, such as a `button` or a `video`: taking it for the end of the line would let the element go with the line.
+ *
+ * @param block The block to inspect, outside `pre`, or a copy of its last part.
+ * @returns The `br`, or `undefined` when anything else is displayed last.
+ */
+export function findLineEndBreak(block: ParentNode): Element | undefined {
+  const lineBreak = findTrailingBreak(block);
+  for (let node: Node | null = lineBreak?.parentNode ?? null; node !== null && node !== block; node = node.parentNode) {
+    if (
+      node instanceof Element
+      && (BLOCK_DISPLAY_TAG_NAMES.has(node.localName) || SELF_DRAWN_TAG_NAMES.has(node.localName))
+    ) {
+      return undefined;
+    }
+  }
+  return lineBreak;
 }
 
 /**

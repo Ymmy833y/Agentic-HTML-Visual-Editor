@@ -60,6 +60,17 @@ test.describe('Enter and Shift+Enter', () => {
     await expect(page.locator(`${EDITOR_ROOT} p`).nth(1)).toHaveText('Xabc');
   });
 
+  test('keeps the empty last line of a bold paragraph when Enter is pressed there, and the next character goes into the new paragraph below it', async ({ page }) => {
+    await openEditor(page, '\n<p><strong>ab<br><br></strong></p>\n');
+    await focusEditor(page);
+    await placeCaret(page, { selector: `${EDITOR_ROOT} p`, childIndex: 0, offset: 2 });
+
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('X');
+
+    expect(await readBodyHtml(page)).toBe('\n<p><strong>ab<br><br></strong></p>\n<p>X</p>\n');
+  });
+
   test('replaces a selection with a br when Shift+Enter is pressed', async ({ page }) => {
     await openEditor(page, '\n<p>abcd</p>\n');
     await focusEditor(page);
