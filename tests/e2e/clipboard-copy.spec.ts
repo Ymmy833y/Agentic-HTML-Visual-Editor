@@ -462,6 +462,20 @@ test.describe('handling cut', () => {
     expect(await readBodyHtml(page)).toBe('<p>aXd</p>');
   });
 
+  test('Ctrl+X on all the text of a bold paragraph keeps the paragraph as an empty line of the same height, and typing goes into it', async ({ page }) => {
+    await openClipboardEditor(page, '<p><strong>ab</strong></p>\n<p>cd</p>');
+    const readHeight = (): Promise<number> => page.locator(PARAGRAPH).first()
+      .evaluate((paragraph) => paragraph.getBoundingClientRect().height);
+    const height = await readHeight();
+    await selectRange(page, at(`${EDITOR_ROOT} strong`, 0, 0), at(`${EDITOR_ROOT} strong`, 2, 0));
+
+    await pressPrimaryShortcut(page, 'X');
+    const cut = [await readBodyHtml(page), await readHeight()];
+    await page.keyboard.type('X');
+
+    expect([...cut, await readBodyHtml(page)]).toEqual(['<p><br></p>\n<p>cd</p>', height, '<p>X</p>\n<p>cd</p>']);
+  });
+
   test('Ctrl+X on a range covering only part of a comment keeps the entries, and the HTML form contains neither comment nor entries', async ({ page }) => {
     await openClipboardEditor(page, COMMENT_BODY);
     await installClipboardRecord(page);

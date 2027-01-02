@@ -6,7 +6,15 @@ import {
   prepareTargetBlock,
   wrapBareRun,
 } from '../../webview/editing/target-block';
-import { createRange, markRange, mountRoot, readChildText, readElement, select } from './helpers/format-dom';
+import {
+  createRange,
+  markRange,
+  mountRoot,
+  mountSelection,
+  readChildText,
+  readElement,
+  select,
+} from './helpers/format-dom';
 
 /**
  * Creates an element representing an editor root.
@@ -48,6 +56,24 @@ function ensureFromSelection(root: HTMLElement, range: Range): string {
   ensureTargetBlock(root, readSelectionRange(root));
   const left = readSelectionRange(root);
   return left === undefined ? root.innerHTML : markRange(root, left);
+}
+
+/**
+ * Deletes the selected contents and writes what is left.
+ *
+ * @param html The contents of the editor root, with the marks `[` and `]` around the selection.
+ * @param pureDelete Whether the delete is all the operation does, as it is for Delete, Backspace and a cut.
+ * @returns The contents of the editor root after the delete, with `[]` at the caret.
+ */
+function deleteSelected(html: string, pureDelete = true): string {
+  const root = mountSelection(html);
+  // The range of the selection itself would move the caret with it, even if the caret were never placed.
+  const range = readSelectionRange(root)?.cloneRange();
+  if (range === undefined) {
+    throw new Error('selection not found');
+  }
+  prepareTargetBlock(root, range, undefined, pureDelete);
+  return markRange(root, readSelectionRange(root) ?? range);
 }
 
 describe('bare run wrapping', () => {
@@ -376,5 +402,127 @@ describe('deleting a range from a bare line into the next paragraph', () => {
     });
 
     expect(results).toEqual(['<p>ab</p>\n<p>cf</p>', '<p>ab</p><p>f</p>']);
+  });
+});
+
+describe('keeping a line emptied by a delete as an empty line', () => {
+  it('leaves a paragraph with one br, and the caret before it, when all its text was in a format or in a link, whatever the attributes', () => {
+    expect([
+      deleteSelected('<p><strong>[ab]</strong></p><p>cd</p>'),
+      deleteSelected('<p><a href="#x" id="y"><em>[ab]</em></a></p><p>cd</p>'),
+    ]).toEqual(['<p>[]<br></p><p>cd</p>', '<p>[]<br></p><p>cd</p>']);
+  });
+
+  it('leaves no emptied element when the two ends of the range are in different formats', () => {
+    expect([
+      deleteSelected('<p><strong>[ab</strong><em>cd]</em></p><p>ef</p>'),
+      deleteSelected('<p><strong><em>[ab</em><s>cd]</s></strong></p><p>ef</p>'),
+      deleteSelected('<p><em>[ab</em></p><ul><li><strong>cd]</strong></li><li>ef</li></ul>'),
+    ]).toEqual(['<p>[]<br></p><p>ef</p>', '<p>[]<br></p><p>ef</p>', '<p>[]<br></p><ul><li>ef</li></ul>']);
+  });
+
+  it('keeps a bookmark that was empty before the delete, on either side of the text, with the br and the caret after it', () => {
+    expect([
+      deleteSelected('<p><a id="top"></a>[ab]</p><p>cd</p>'),
+      deleteSelected('<p>[ab]<a id="top"></a></p><p>cd</p>'),
+      deleteSelected('<p><strong><a id="top"></a>[ab]</strong></p><p>cd</p>'),
+    ]).toEqual([
+      '<p><a id="top"></a>[]<br></p><p>cd</p>',
+      '<p><a id="top"></a>[]<br></p><p>cd</p>',
+      '<p><a id="top"></a>[]<br></p><p>cd</p>',
+    ]);
+  });
+
+  it('keeps the last line after a line break, in or out of a format, without changing the line before it', () => {
+    expect([
+      deleteSelected('<p>ab<br>[cd]</p><p>ef</p>'),
+      deleteSelected('<p>ab<br><strong>[cd]</strong></p><p>ef</p>'),
+      deleteSelected('<p><strong>ab<br>[cd]</strong></p><p>ef</p>'),
+    ]).toEqual([
+      '<p>ab<br>[]<br></p><p>ef</p>',
+      '<p>ab<br>[]<br></p><p>ef</p>',
+      '<p><strong>ab<br>[]<br></strong></p><p>ef</p>',
+    ]);
+  });
+
+  it('keeps an empty line above the range, whose break is not the placeholder of the block', () => {
+    expect([
+      deleteSelected('<p><br>[ab]</p><p>cd</p>'),
+      deleteSelected('<h1><br>[ab]</h1>'),
+      deleteSelected('<p><br>[ab</p><p>cd]</p><p>ef</p>'),
+      deleteSelected('<p><br>[ab</p><p>cd]ef</p>'),
+      deleteSelected('<ul><li><br>[ab<ul><li>cd]ef</li></ul></li></ul>'),
+    ]).toEqual([
+      '<p><br>[]<br></p><p>cd</p>',
+      '<h1><br>[]<br></h1>',
+      '<p><br>[]<br></p><p>ef</p>',
+      '<p><br>[]ef</p>',
+      '<ul><li><br>[]ef</li></ul>',
+    ]);
+  });
+
+  it('does not count a placeholder before the range as a line above it', () => {
+    expect(deleteSelected('<p><br>[</p><p>cd]ef</p>')).toBe('<p>[]ef</p>');
+  });
+
+  it('keeps the line of an item before its nested list', () => {
+    expect(deleteSelected('<ul><li><strong>[ab]</strong><ul><li>cd</li></ul></li></ul>'))
+      .toBe('<ul><li>[]<br><ul><li>cd</li></ul></li></ul>');
+  });
+
+  it('takes the whitespace off the line, so that the caret is at the end of a block whose HTML is indented, but not out of an element that stays', () => {
+    expect([
+      deleteSelected('<p>\n  <strong>[ab]</strong>\n</p>'),
+      deleteSelected('<p>\n  ab<br>\n  [cd]\n</p>'),
+      deleteSelected('<p>\n  <strong>ab<br>\n  [cd]\n  </strong>\n</p>'),
+      deleteSelected('<p>\n  <a id="top"></a>[ab]\n</p>'),
+      deleteSelected('<p>\n  ab<br>\n  [cd]\n  <!-- note -->\n</p>'),
+      deleteSelected('<ul><li>\n  ab<br>\n  [cd]\n  <ul><li>ef</li></ul>\n</li></ul>'),
+      deleteSelected('<p>\n  <svg>\n    <path></path>\n  </svg>\n  <em>[ab]</em>\n</p>'),
+    ]).toEqual([
+      '<p>[]<br></p>',
+      '<p>\n  ab<br>[]<br></p>',
+      '<p>\n  <strong>ab<br>[]<br></strong></p>',
+      '<p><a id="top"></a>[]<br></p>',
+      '<p>\n  ab<br><!-- note -->[]<br></p>',
+      '<ul><li>\n  ab<br>[]<br><ul><li>ef</li></ul>\n</li></ul>',
+      '<p><svg>\n    <path></path>\n  </svg>[]<br></p>',
+    ]);
+  });
+
+  it('keeps the last line of a cell and a paragraph in a cell, but puts nothing in a cell left with no content, whose height the table keeps', () => {
+    const cell = (html: string): string => `<table><tbody><tr><td>${html}</td><td>x</td></tr></tbody></table>`;
+
+    expect([
+      deleteSelected(cell('ab<br>[cd]')),
+      deleteSelected(cell('<p><strong>[ab]</strong></p>')),
+      deleteSelected(cell('[ab]')),
+    ]).toEqual([cell('ab<br>[]<br>'), cell('<p>[]<br></p>'), cell('[]')]);
+  });
+
+  it('puts no br on a line that still shows an image, a comment or a checkbox, or inside pre', () => {
+    expect([
+      deleteSelected('<p><img>[ab]</p>'),
+      deleteSelected('<p><comment id="c">[ab]<comment-body>n</comment-body></comment></p>'),
+      deleteSelected('<ul><li><input type="checkbox"> [ab]</li><li>cd</li></ul>'),
+      deleteSelected('<pre><code>ab\n[cd]</code></pre>'),
+    ]).toEqual([
+      '<p><img>[]</p>',
+      '<p><comment id="c">[]<comment-body>n</comment-body></comment></p>',
+      '<ul><li><input type="checkbox"> []</li><li>cd</li></ul>',
+      '<pre><code>ab\n[]</code></pre>',
+    ]);
+  });
+
+  it('changes nothing for a delete that comes before another operation, such as a paste', () => {
+    expect([
+      deleteSelected('<p><strong>[ab]</strong></p><p>cd</p>', false),
+      deleteSelected('<p>ab<br>[cd]</p><p>ef</p>', false),
+      deleteSelected('<p><br>[ab]</p><p>cd</p>', false),
+    ]).toEqual([
+      '<p><strong>[]</strong></p><p>cd</p>',
+      '<p>ab<br>[]</p><p>ef</p>',
+      '<p>[]<br></p><p>cd</p>',
+    ]);
   });
 });

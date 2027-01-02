@@ -163,4 +163,15 @@ describe('guarding forward delete', () => {
       isAtBlockItemOwnContentEnd(root, createCaret(root, 'p', 1)),
     ]).toEqual([true, false]);
   });
+
+  it('is true on an empty line that a line break of the HTML source separates from the nested list', () => {
+    const root = createRoot('<ul><li id="a"><br>\n<ul><li>c</li></ul></li><li id="b">d<br><br>\n<ul><li>e</li></ul></li></ul>');
+    const only = readElement(root, '#a');
+    const last = readElement(root, '#b');
+
+    expect([
+      isAtBlockItemOwnContentEnd(root, createRange(only, 0, only, 0)),
+      isAtBlockItemOwnContentEnd(root, createRange(last, 2, last, 2)),
+    ]).toEqual([true, true]);
+  });
 });

@@ -11,6 +11,7 @@ import type { BlockRewriteProgress } from './block-format';
 import { removeWithSeparator } from './block-merge';
 import { extractSplitTail } from './block-split';
 import { placeCaretAtStart } from './caret';
+import { FORM_CONTROL_SELECTOR } from './caret-line';
 import {
   findFirstBlockChild,
   findItemLine,
@@ -115,8 +116,8 @@ export function exitTrailingParagraph(paragraph: Element, progress: BlockRewrite
  * At the end of the line, when the first block child after the line is a list, an empty item is put at its
  * start. This makes the next line without changing the parent of the nested items. At any other end position
  * and in the middle, everything from the caret to the end of the line, plus the children after the line, moves
- * to a new item right after. At the start of the line, an empty item is put right before, and the caret stays
- * in the original item.
+ * to a new item right after. At the start of the line, and on an empty line that holds its `br` among other
+ * elements, an empty item is put right before, and the caret stays in the original item.
  *
  * @param line The item line.
  * @param range A collapsed range.
@@ -127,7 +128,8 @@ export function splitItemAtCaret(line: ItemLine, range: Range, progress: BlockRe
   const document = item.ownerDocument;
   // An empty line is both the start and the end, so it is treated as the end. The next line is created, and
   // Enter looks as if it moved one line down.
-  if (isAtItemLineEnd(range, line)) {
+  const atEnd = isAtItemLineEnd(range, line);
+  if (atEnd) {
     const after = findFirstBlockAfterLine(line);
     if (after !== undefined && readListKind(after) !== undefined) {
       const empty = createEmptyBlock(document, 'li');
@@ -141,7 +143,11 @@ export function splitItemAtCaret(line: ItemLine, range: Range, progress: BlockRe
       placeCaretAtStart(empty);
       return;
     }
-  } else if (isAtItemLineStart(range, line)) {
+  }
+  // An empty line that holds its `br` among other elements is treated as the start. Split at the caret, the original
+  // item would keep only those elements, which show nothing, and get no placeholder, so it would have no line for the
+  // caret.
+  if (isAtItemLineStart(range, line) && (!atEnd || holdsBreakAmongElements(line))) {
     insertBlock(createItemLike(line), item, 'before');
     progress.changed = true;
     placeCaretAtStart(line.block ?? item);
@@ -178,6 +184,23 @@ export function splitItemAtCaret(line: ItemLine, range: Range, progress: BlockRe
   }
   insertBlock(next, item, 'after');
   placeCaretAtStart(caretTarget);
+}
+
+/**
+ * Determines whether an empty item line holds its `br` among other elements that show nothing, such as a format element
+ * around it.
+ *
+ * @param line An item line without text.
+ * @returns `false` when the line has no `br` or nothing but one `br` and whitespace. Also `false` when a form control
+ *   comes before the `br`, because the control keeps the line in the original item after a split.
+ */
+function holdsBreakAmongElements(line: ItemLine): boolean {
+  const first = (line.block ?? line.item).querySelector(`br, ${FORM_CONTROL_SELECTOR}`);
+  if (first === null || first.localName !== 'br' || isEmptyLine(line)) {
+    return false;
+  }
+  const boundary = line.block === undefined ? findFirstBlockChild(line.item) : undefined;
+  return boundary === undefined || (first.compareDocumentPosition(boundary) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
 }
 
 /**

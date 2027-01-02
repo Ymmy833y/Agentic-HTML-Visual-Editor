@@ -63,6 +63,14 @@ const FORMATTED_CLIPBOARD = {
   'text/plain': 'bold text\none\ntwo',
 };
 
+// A clipboard whose HTML form has line breaks in the text of its paragraphs, as a page whose source is wrapped has.
+const WRAPPED_CLIPBOARD = {
+  'text/html': '<p>\n  one\n  two <strong>bold\n  text</strong>\n</p>\n<p>three<br>\nfour</p>',
+  'text/plain': 'one two bold text\n\nthree\nfour',
+};
+// The entry it is written as: one line for each line a field shows.
+const WRAPPED_ENTRY = 'one two <strong>bold text</strong>\nthree\nfour';
+
 // A flowchart Mermaid draws.
 const FLOWCHART = 'flowchart TD\n  A --> B';
 
@@ -116,6 +124,31 @@ async function typeReply(page: Page, text: string): Promise<void> {
   if (text !== '') {
     await page.keyboard.type(text);
   }
+}
+
+/**
+ * Opens the empty body field of a comment made from the toolbar on the text of the first paragraph.
+ *
+ * @param page Page to operate.
+ */
+async function openBodyField(page: Page): Promise<void> {
+  await page.locator(`${EDITOR_ROOT} p`).first().click({ clickCount: 3 });
+  await page.locator(toolbarItem(TOOLBAR_SLOT.comment)).click();
+  await expect(page.locator(BODY_FIELD)).toBeFocused();
+}
+
+/**
+ * Opens the popup by clicking the annotated text, and edits the first entry with all of its content selected.
+ *
+ * @param page Page to operate.
+ */
+async function openEditField(page: Page): Promise<void> {
+  await page.locator(COMMENT).first().click({ position: { x: 2, y: 5 } });
+  await page.locator(`${POPUP} .comment-thread-entry`).first()
+    .getByRole('button', { name: englishMessages['commentThread.editEntry'], exact: true })
+    .click();
+  await expect(page.locator(EDIT_FIELD)).toBeFocused();
+  await page.keyboard.press('ControlOrMeta+A');
 }
 
 /**
@@ -383,6 +416,30 @@ test.describe('Formatting in a comment field', () => {
     expect(pasted).toEqual(['bold', ['one', 'two'], 'color: rgb(255, 0, 0);']);
   });
 
+  test('pasting HTML with line breaks in the text of its paragraphs into the body, reply and edit fields writes and shows one line for each line the field showed', async ({ page }) => {
+    const cases = [
+      { body: '<p>abcd</p>', open: openBodyField, entry: `${COMMENT} > comment-body` },
+      { body: HUMAN_COMMENT, open: (target: Page) => typeReply(target, ''), entry: LAST_REPLY },
+      { body: HUMAN_COMMENT, open: openEditField, entry: `${COMMENT} > comment-body` },
+    ];
+
+    const written: unknown[] = [];
+    for (const { body, open, entry } of cases) {
+      await openCommentEditor(page, body);
+      await open(page);
+      await paste(page, WRAPPED_CLIPBOARD);
+      await expect(page.locator(`${POPUP} [role="textbox"]:focus strong`)).toHaveCount(1);
+      await page.keyboard.press('Enter');
+      written.push([
+        await page.locator(entry).innerHTML(),
+        await page.locator(`${POPUP} .comment-popup-entry`).last().innerHTML(),
+      ]);
+    }
+
+    const shown = '<p>one two <strong>bold text</strong></p><p>three</p><p>four</p>';
+    expect(written).toEqual(cases.map(() => [WRAPPED_ENTRY, shown]));
+  });
+
   test('Ctrl+Shift+V in the empty body field of a comment just made from the toolbar puts in only the text', async ({ page }) => {
     await openCommentEditor(page, '<p>abcd</p>');
     await page.locator(`${EDITOR_ROOT} p`).evaluate((paragraph) => {
@@ -457,6 +514,32 @@ test.describe('Formatting in a comment field', () => {
 
     expect([stopped, dropped, await page.locator(`${REPLY_FIELD} > p`).allTextContents()])
       .toEqual([true, 'bold', ['a', 'red bold!', 'b']]);
+  });
+
+  test('dropping HTML with line breaks in the text of its paragraphs into the reply field writes one line for each line the field showed', async ({ page }) => {
+    await openCommentEditor(page, HUMAN_COMMENT);
+    await typeReply(page, 'ab');
+
+    await page.locator(REPLY_FIELD).evaluate((field, argument) => {
+      const transfer = new DataTransfer();
+      for (const [type, value] of Object.entries(argument)) {
+        transfer.setData(type, value);
+      }
+      const typed = field.querySelector('p')?.firstChild;
+      if (typed === null || typed === undefined) {
+        throw new Error('typed text not found');
+      }
+      field.dispatchEvent(new InputEvent('beforeinput', {
+        inputType: 'insertFromDrop',
+        dataTransfer: transfer,
+        targetRanges: [new StaticRange({ startContainer: typed, startOffset: 1, endContainer: typed, endOffset: 1 })],
+        cancelable: true,
+        bubbles: true,
+      }));
+    }, WRAPPED_CLIPBOARD);
+    await page.keyboard.press('Enter');
+
+    expect(await page.locator(LAST_REPLY).innerHTML()).toBe(`a\n${WRAPPED_ENTRY}\nb`);
   });
 
   test('pasting only a PNG into the reply field and answering the request puts the image at the caret in the field and leaves the document body alone', async ({ page }) => {
@@ -537,6 +620,25 @@ test.describe('Formatting in a comment field', () => {
       await page.locator(LAST_REPLY).innerHTML(),
       await page.locator(`${POPUP} .comment-popup-entry`).last().innerHTML(),
     ]).toEqual([['a', '', 'd'], 'a\n<a name="s"></a>\nd', '<p>a</p><p><br></p><p>d</p>']);
+  });
+
+  test('selecting and deleting the last line of a paragraph pasted into the reply field leaves one empty line, and Enter writes and shows the reply with that one empty line', async ({ page }) => {
+    await openCommentEditor(page, HUMAN_COMMENT);
+    await typeReply(page, '');
+    await paste(page, { 'text/html': '<p>one<br>two</p><p>three</p>', 'text/plain': 'one\ntwo\n\nthree' });
+    await expect(page.locator(`${REPLY_FIELD} > p`)).toHaveText(['onetwo', 'three']);
+    // From after "three" to the end of the line above it.
+    await page.keyboard.press('Home');
+    await page.keyboard.press('ArrowLeft');
+    await selectBackward(page, 3);
+
+    await page.keyboard.press('Delete');
+    await page.keyboard.press('Enter');
+
+    expect([
+      await page.locator(LAST_REPLY).innerHTML(),
+      await page.locator(`${POPUP} .comment-popup-entry`).last().innerHTML(),
+    ]).toEqual(['one\n\nthree', '<p>one</p><p><br></p><p>three</p>']);
   });
 
   test('Ctrl+Shift+V after Backspace merges an empty line made with Shift+Enter in the reply field puts the text at the start of the line', async ({ page }) => {

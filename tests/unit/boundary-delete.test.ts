@@ -214,6 +214,24 @@ describe('empty standalone block next to a structure', () => {
     expect([forward?.structure === readElement(before, 'ul'), backward]).toEqual([true, undefined]);
   });
 
+  it('returns the paragraph and the table forward when the only empty line of the paragraph is inside format elements', () => {
+    const root = createRoot(`<p><strong><em><br></em></strong></p>\n${TABLE}`);
+
+    const found = findStructureBesideEmptyBlock(root, caretAt(readElement(root, 'em'), 0), 'forward');
+
+    expect([found?.empty === readElement(root, 'p'), found?.structure === readElement(root, 'table')])
+      .toEqual([true, true]);
+  });
+
+  it('returns the paragraph and the list forward when the only empty line of the paragraph is inside a change mark', () => {
+    const root = createRoot('<p><ins data-author="ai"><br></ins></p>\n<ul><li>a</li></ul>');
+
+    const found = findStructureBesideEmptyBlock(root, caretAt(readElement(root, 'ins'), 0), 'forward');
+
+    expect([found?.empty === readElement(root, 'p'), found?.structure === readElement(root, 'ul')])
+      .toEqual([true, true]);
+  });
+
   it('returns the paragraph and the list backward in an empty paragraph right after a list whose last item ends with a table', () => {
     const root = createRoot(`<ul><li>a${TABLE}</li></ul>\n<p><br></p>`);
     const empty = readElement(root, ':scope > p');

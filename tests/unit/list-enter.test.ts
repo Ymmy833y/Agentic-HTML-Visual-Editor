@@ -97,6 +97,43 @@ describe('splitting an item', () => {
     expect(root.innerHTML).toBe('<ul><li>ab<ul>\n<li><br></li>\n<li>c</li></ul></li></ul>');
   });
 
+  it('on the empty last line, puts an empty item at the start of the nested list across a line break of the HTML source', () => {
+    const root = mountRoot('<ul><li>ab<br><br>\n<ul><li>c</li></ul></li></ul>');
+    const item = readElement(root, 'li');
+
+    splitItemAtCaret(readItemLine(item, false), createRange(item, 2, item, 2), createProgress());
+
+    expect(root.innerHTML).toBe('<ul><li>ab<br><br>\n<ul>\n<li><br></li>\n<li>c</li></ul></li></ul>');
+  });
+
+  it('on an empty line whose br sits among other elements, puts an item with a placeholder right before', () => {
+    const split = (html: string, selector: string, offset: number): string => {
+      const root = mountRoot(`<ul>${html}</ul>`);
+      const caret = readElement(root, selector);
+      splitItemAtCaret(readItemLine(readElement(root, 'li'), false), createRange(caret, offset, caret, offset), createProgress());
+      return root.innerHTML;
+    };
+
+    expect([
+      split('<li class="x"><strong><br></strong><p>a</p></li>', 'strong', 0),
+      split('<li><p><strong><br></strong></p></li>', 'strong', 0),
+      split('<li><a id="b"></a><br>\n<p>a</p></li>', 'li', 1),
+    ]).toEqual([
+      '<ul>\n<li><br></li>\n<li class="x"><strong><br></strong><p>a</p></li></ul>',
+      '<ul>\n<li><p><br></p></li>\n<li><p><strong><br></strong></p></li></ul>',
+      '<ul>\n<li><br></li>\n<li><a id="b"></a><br>\n<p>a</p></li></ul>',
+    ]);
+  });
+
+  it('on a line that holds only a checkbox and a br, leaves the checkbox in the item', () => {
+    const root = mountRoot('<ul><li><input type="checkbox"><br>\n<p>a</p></li></ul>');
+    const item = readElement(root, 'li');
+
+    splitItemAtCaret(readItemLine(item, false), createRange(item, 1, item, 1), createProgress());
+
+    expect(root.innerHTML).toBe('<ul><li><input type="checkbox"></li>\n<li><br>\n<p>a</p></li></ul>');
+  });
+
   it('at the end of the line, when the first block child is a paragraph, moves the paragraph to a new item and puts a placeholder on the new item\'s line', () => {
     const root = mountRoot('<ul><li>ab<p>p</p></li></ul>');
     const item = readElement(root, 'li');

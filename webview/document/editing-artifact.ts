@@ -203,16 +203,16 @@ function isLastInLine(node: Node): boolean {
 }
 
 /**
- * Finds the `br` that an element ends with: the last thing displayed in it, when that is a `br`.
+ * Finds the `br` that a parent ends with: the last thing displayed in it, when that is a `br`.
  *
  * Inline elements without displayed content and entries of a comment are passed over. An unknown element counts as
  * displayed.
  *
- * @param element The element to inspect.
- * @returns The `br`, at any depth, or `undefined` when the element ends with anything else.
+ * @param parent The element or fragment to inspect.
+ * @returns The `br`, at any depth, or `undefined` when the parent ends with anything else.
  */
-export function findTrailingBreak(element: Element): Element | undefined {
-  let last = element.lastChild;
+export function findTrailingBreak(parent: ParentNode): Element | undefined {
+  let last = parent.lastChild;
   while (last !== null) {
     if (isInvisibleNode(last) || isBlankInline(last) || isCommentEntry(last)) {
       last = last.previousSibling;

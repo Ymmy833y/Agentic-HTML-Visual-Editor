@@ -938,6 +938,17 @@ test.describe('Enter in list items', () => {
       .toEqual(['\n<ul>\n<li><br></li>\n<li>ab<ul><li>c</li></ul></li></ul>\n', ['ab', 0]]);
   });
 
+  test('pressing Enter on an empty line inside a format, in an item that goes on with a paragraph, creates an empty item above that Arrow Up moves into', async ({ page }) => {
+    await openEditor(page, '\n<ul>\n<li>ab</li>\n<li><strong><br></strong>\n<p>cd</p></li>\n</ul>\n');
+    await placeCaretAtElementStart(page, `${EDITOR_ROOT} strong`);
+
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('ArrowUp');
+    await page.keyboard.type('X');
+
+    expect(await readOutline(page)).toEqual(['- ab', '- X', '-', '  cd']);
+  });
+
   test('pressing Enter in the trailing empty paragraph of an item removes the paragraph and creates the next item', async ({ page }) => {
     await openEditor(page, '\n<ul><li>a<ul><li>b</li></ul>\n<p><br></p></li></ul>\n');
     await placeCaretAtElementStart(page, `${EDITOR_ROOT} p`);
@@ -1162,6 +1173,25 @@ test.describe('deleting at list boundaries', () => {
     await page.keyboard.press('Delete');
 
     expect(await readBodyHtml(page)).toBe(body);
+  });
+
+  test('pressing Delete in the empty line of an item whose nested list starts on the next line of the HTML, also right after deleting the text of that line, changes nothing, and the next character goes into the line', async ({ page }) => {
+    const body = '\n<ul>\n<li><br>\n<ul>\n<li>cd</li>\n</ul>\n</li>\n</ul>\n';
+    await openEditor(page, body);
+    await placeCaretAtElementStart(page, `${EDITOR_ROOT} li`);
+    await page.keyboard.press('Delete');
+    const unchanged = await readBodyHtml(page);
+    await page.keyboard.type('X');
+    const typed = await readOutline(page);
+
+    await openEditor(page, '\n<ul>\n<li>ab\n<ul>\n<li>cd</li>\n</ul>\n</li>\n</ul>\n');
+    const line = { selector: `${EDITOR_ROOT} li`, childIndex: 0 };
+    await selectRange(page, { ...line, offset: 0 }, { ...line, offset: 2 });
+    await page.keyboard.press('Delete');
+    await page.keyboard.press('Delete');
+    await page.keyboard.type('X');
+
+    expect([unchanged, typed, await readOutline(page)]).toEqual([body, ['- X', '  - cd'], ['- X', '  - cd']]);
   });
 
   test('pressing Delete at the end of the paragraph of an item whose line is a paragraph merges it with the following paragraph', async ({ page }) => {

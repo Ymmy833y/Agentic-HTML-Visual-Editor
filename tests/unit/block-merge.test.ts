@@ -4,6 +4,7 @@ import {
   deleteRangeContents,
   deleteRangeKeepingNodes,
   findMergeCandidate,
+  isEmptyLineBlock,
   mergeBlocks,
 } from '../../webview/editing/block-merge';
 import { mountRoot } from './helpers/format-dom';
@@ -138,6 +139,90 @@ describe('block merge', () => {
     mergeBlocks(first, second, 'lastLine');
 
     expect(root.innerHTML).toBe('\n<p>ab</p>');
+  });
+
+  it('moves the following content into the empty last line when its line-end break sits inside format elements', () => {
+    const root = createRoot('\n<p><strong>a<br><br></strong></p>\n<p>b</p>');
+    const [first, second] = selectAll(root, 'p');
+
+    const point = mergeBlocks(first, second, 'lastLine');
+
+    expect([root.innerHTML, point]).toEqual(['\n<p><strong>a<br></strong>b</p>', { container: first, offset: 1 }]);
+  });
+
+  it('takes out the format elements and the whitespace that only the line-end break kept in the last line', () => {
+    const root = createRoot('\n<p>a<br><strong id="x">\n<em><br></em>\n</strong>\n</p>\n<p>b</p>');
+    const [first, second] = selectAll(root, 'p');
+
+    mergeBlocks(first, second, 'lastLine');
+
+    expect(root.innerHTML).toBe('\n<p>a<br>b</p>');
+  });
+
+  it('keeps a bookmark and an HTML comment that follow the line-end break', () => {
+    const root = createRoot('\n<p>a<br><br><a id="x"></a><!--note--></p>\n<p>b</p>');
+    const [first, second] = selectAll(root, 'p');
+
+    mergeBlocks(first, second, 'lastLine');
+
+    expect(root.innerHTML).toBe('\n<p>a<br><a id="x"></a><!--note-->b</p>');
+  });
+
+  it.each([
+    '<button><br></button>',
+    '<video src="a.mp4"><br></video>',
+  ])('keeps %j, which is drawn on its own, both after text and alone in a block', (html) => {
+    const root = createRoot(`\n<p>a${html}</p>\n<p>${html}</p>\n<p>b</p>`);
+    const [first, second, third] = selectAll(root, 'p');
+
+    mergeBlocks(second, third, 'lastLine');
+    mergeBlocks(first, second, 'lastLine');
+
+    expect(root.innerHTML).toBe(`\n<p>a${html}${html}b</p>`);
+  });
+
+  it('puts the merge point before a line-end break inside format elements when the following block is empty', () => {
+    const root = createRoot('\n<p><strong>a<br><br></strong></p>\n<p><br></p>');
+    const [first, second] = selectAll(root, 'p');
+
+    const point = mergeBlocks(first, second, 'lastLine');
+
+    expect([root.innerHTML, point]).toEqual([
+      '\n<p><strong>a<br><br></strong></p>',
+      { container: selectAll(root, 'strong')[0], offset: 2 },
+    ]);
+  });
+
+  it('removes a paragraph that holds only an empty line inside format elements without changing the heading beside it', () => {
+    const above = createRoot('\n<p><strong id="x"><em><br></em></strong></p>\n<h2>a</h2>');
+    const below = createRoot('\n<h2>a</h2>\n<p>\n<strong><br></strong>\n</p>');
+
+    mergeBlocks(selectAll(above, 'p')[0], selectAll(above, 'h2')[0], 'lastLine');
+    mergeBlocks(selectAll(below, 'h2')[0], selectAll(below, 'p')[0], 'lastLine');
+
+    expect([above.innerHTML, below.innerHTML]).toEqual(['\n<h2>a</h2>', '\n<h2>a</h2>']);
+  });
+});
+
+describe('a block that holds only an empty line', () => {
+  it.each([
+    '<br>',
+    '<strong id="x"><em><br></em></strong>',
+    '<ins data-author="ai"><br></ins>',
+    '\n<mark><font color="red">\n<br>\n</font></mark>\n',
+  ])('takes %j, whatever the elements around the br are', (html) => {
+    expect(isEmptyLineBlock(selectAll(createRoot(`<p>${html}</p>`), 'p')[0])).toBe(true);
+  });
+
+  it.each([
+    '<ins>a<br></ins>',
+    '<ins><br><br></ins>',
+    '<ins><a id="x"></a><br></ins>',
+    '<ins><br></ins><!--note-->',
+    '<ins><input type="checkbox"><br></ins>',
+    '<comment><br></comment>',
+  ])('does not take %j, which shows more or has something to keep', (html) => {
+    expect(isEmptyLineBlock(selectAll(createRoot(`<p>${html}</p>`), 'p')[0])).toBe(false);
   });
 });
 
