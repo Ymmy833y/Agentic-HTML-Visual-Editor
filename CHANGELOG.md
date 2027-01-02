@@ -5,6 +5,40 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.3] - 2027-01-02
+
+### Added
+
+- Paste an image that is on the clipboard without HTML or text, such as a screen capture, to save it next to the document as `image.png`, `image-1.png`, and so on, and insert it at the caret. PNG, JPEG, GIF, and WebP are supported, and no existing file is overwritten. Comment fields work the same way, and also take a dropped image file
+- Add **Browse...** to the image dialog, which picks an image file and fills in its path relative to the document. An image outside the workspace folder (or the document's folder, for a document outside the workspace) is refused with the reason. In VS Code for the Web, the button is left out for files on the browser's machine
+
+### Changed
+
+- Open the dialog for a diagram inserted from the toolbar as **Insert Mermaid Diagram**, without a **Delete** button, and add the diagram only when **Insert** is pressed
+- Show the current zoom level with a diagram's zoom buttons, and disable **Zoom In** at 400% and **Zoom Out** at 50%
+- Disable **Clear Formatting** while there is only a caret, where pressing it does nothing
+- Keep the caret in the same list item or block after `Tab`, `Shift+Tab`, the list buttons, or a block type change made with the caret at its end, instead of moving it to the start of the next one
+- Leave a block out of block type, code block, and list changes when the selection only reaches its start, as after a triple-click on the block above
+
+### Fixed
+
+- Let `Enter`, paste, deletion, block changes, and insertions work at the ends of a line that is not wrapped in a paragraph, and beside an image on such a line, including after a save or an undo
+- Keep a line break right after formatted text, such as a bold word, when saving, instead of joining the two lines
+- Show the new line on the first `Enter` at the end of annotated text that closes a blockquote or alert written without paragraphs
+- Keep a line emptied by deleting its text when the text was formatted, followed a line break, or shared the paragraph with a link anchor, so that the next typing stays on it
+- Keep a paragraph or heading that starts with a link anchor one line tall after its text is deleted and the file is reopened
+- Keep the next typing in the right place after inserting a diagram before another diagram or a horizontal rule, or after deleting a diagram next to another one
+- Insert no diagram, horizontal rule, table, or collapsible section into a collapsible section title that holds headings or paragraphs, as for a text-only title
+- Keep the caret in place after a save, undo, dialog, or keyboard toolbar command in a document whose comment entries hold lists or tables, instead of moving it to the start of the document, and keep it out of the comment entries after an outside change
+- Keep an image alone on the first or last line of a comment entry on its own line
+- Keep text pasted or dropped into a comment field on one line when only its HTML source wraps it
+- Change nothing on `Delete` in the empty line of a list item that holds a nested list, instead of removing the line
+- Leave the table, list, or code block below unchanged on `Delete` in an empty line inside bold, italic, or inline code, and keep that line on `Enter`
+
+### Security
+
+- Update the development dependencies `ws` (8.23.4), `js-yaml` (4.3.3), `glob` (15.0.21), and `minimatch` (11.0.33) to patched versions
+
 ## [1.2.2] - 2026-12-17
 
 ### Security
