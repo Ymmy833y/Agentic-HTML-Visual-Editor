@@ -3,8 +3,9 @@ import { createEmptyBlock, findBlock, insertBlock, isHtmlWhitespaceOnly } from '
 import type { BlockRewriteProgress } from './block-format';
 import { findMergeCandidate, removeWithSeparator } from './block-merge';
 import type { MergeDirection } from './block-merge';
-import { findVisibleEdge } from './boundary-placement';
+import { findCaretEdge, findVisibleEdge } from './boundary-placement';
 import { isAtBlockEnd, isAtBlockStart, placeCaret, readSelectionRange } from './caret';
+import type { NodeBoundary } from '../selection/selection-position';
 
 /**
  * The edit kind of rewriting a diagram's source.
@@ -19,6 +20,9 @@ export const DIAGRAM_DELETE_EDIT_KIND = 'diagram:delete';
 
 /** The edit kind of adding a line before a leading diagram. Spelled apart from typing and deletes for the same reason. */
 export const DIAGRAM_LEAD_PARAGRAPH_EDIT_KIND = 'diagram:insertParagraphBefore';
+
+// Element names that end the search for a line next to a deleted diagram.
+const SEARCH_END_TAG_NAMES: ReadonlySet<string> = new Set(['hr', 'img', 'br']);
 
 /**
  * The ports of the diagram edits.
@@ -79,8 +83,9 @@ export function updateDiagramSource(ports: DiagramEditPorts, block: Element, sou
 /**
  * Removes a diagram as one edit and puts the caret next to where it was.
  *
- * The caret goes to the start of the block after it, or else to the end of the block before it. When neither has a
- * place for the caret, an empty paragraph takes the diagram's place, so that there is still somewhere to type.
+ * The caret goes to the start of the block after it, or else to the end of the block before it, past any other diagram
+ * in between. When neither side has a place for the caret, an empty paragraph takes the diagram's place, so that there
+ * is still somewhere to type.
  *
  * @param ports The ports of the diagram edits.
  * @param block The diagram source block.
@@ -283,10 +288,7 @@ export function writeDiagramSource(block: Element, source: string): void {
  * @param block The diagram source block.
  */
 function removeDiagramBlock(block: Element): void {
-  const next = findMergeCandidate(block, 'forward');
-  const previous = findMergeCandidate(block, 'backward');
-  const placement = (next === undefined ? undefined : findVisibleEdge(next, 'first'))
-    ?? (previous === undefined ? undefined : findVisibleEdge(previous, 'last'));
+  const placement = findNeighborLine(block, 'forward') ?? findNeighborLine(block, 'backward');
   if (placement === undefined) {
     const paragraph = createEmptyBlock(block.ownerDocument, 'p');
     block.replaceWith(paragraph);
@@ -295,6 +297,29 @@ function removeDiagramBlock(block: Element): void {
   }
   removeWithSeparator(block);
   placeCaret(placement.container, placement.offset);
+}
+
+/**
+ * Returns the position nearest to a diagram in the blocks on one side of it.
+ *
+ * Other diagrams, and blocks in which the caret does not show, are passed over. A horizontal rule ends the search, so
+ * that the caret stays near where the diagram was. Text, an image and a `br` outside any block end it too, but only when
+ * no inline element such as bold text, a link or a comment holds them. The caret goes into an element that does.
+ *
+ * @param block The diagram source block.
+ * @param direction Forward returns the start of the block after the diagram; backward, the end of the block before it.
+ * @returns The position, or `undefined` when that side has no such block.
+ */
+function findNeighborLine(block: Element, direction: MergeDirection): NodeBoundary | undefined {
+  let neighbor = findMergeCandidate(block, direction);
+  while (neighbor !== undefined && !SEARCH_END_TAG_NAMES.has(neighbor.localName)) {
+    const position = findCaretEdge(neighbor, direction === 'forward' ? 'first' : 'last');
+    if (position !== undefined) {
+      return position;
+    }
+    neighbor = findMergeCandidate(neighbor, direction);
+  }
+  return undefined;
 }
 
 /**

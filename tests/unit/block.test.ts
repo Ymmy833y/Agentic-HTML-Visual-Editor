@@ -11,6 +11,7 @@ import {
   isHtmlWhitespaceOnly,
   isInsidePre,
   isMergeableBlock,
+  isRunMember,
   isSplittableBlock,
   removePlaceholderBreak,
   wrapInlineRuns,
@@ -204,6 +205,17 @@ describe('checking whether content follows', () => {
       hasFollowingContent(select(createRoot(html), 'p')));
 
     expect(results).toEqual([true, true, false]);
+  });
+});
+
+describe('bare run membership', () => {
+  it('counts text and phrasing content elements, but not a block, an HTML comment, or a missing node', () => {
+    const root = createRoot('a<b>b</b><comment>c</comment><br><p>d</p><!--e--><hr>');
+
+    const members = [...root.childNodes].filter((node) => isRunMember(node)).map((node) => node.nodeName.toLowerCase());
+
+    expect([members, isRunMember(null), isRunMember(undefined)])
+      .toEqual([['#text', 'b', 'comment', 'br'], false, false]);
   });
 });
 

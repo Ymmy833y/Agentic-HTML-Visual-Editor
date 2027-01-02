@@ -16,12 +16,15 @@ import type {
   HostToViewMessage,
   InitializeMessage,
   Localizer,
+  PastedImageType,
   RestoreAction,
   SidebarLayoutChange,
   TestHostToViewMessage,
   ViewToHostMessage,
 } from '../../common/index';
 import { CopyHtmlRequester, copyCodeBlockText, copySenderAsHtml } from '../clipboard/copy-as-html';
+import { PastedImageSaver } from '../clipboard/pasted-image';
+import type { PastedImagePorts } from '../clipboard/pasted-image';
 import { PdfExportRequester, exportSenderAsPdf } from '../export/export-pdf';
 import type { ExportPdfPorts } from '../export/export-pdf';
 import type { CopyAsHtmlPorts } from '../clipboard/copy-as-html';
@@ -30,7 +33,9 @@ import type { ResolvedMessages } from '../i18n/message-resource-loader';
 import { SaveCoordinator } from '../save/save-coordinator';
 import type { MovedViewState, SaveHost } from '../save/save-coordinator';
 import type { DocumentSyncState } from '../save/document-sync-state';
-import { createRelativeLinkHost } from '../link/relative-link-host';
+import { pickImageFileSource } from '../link/image-file-source';
+import type { ImageFilePickPorts } from '../link/image-file-source';
+import { createRelativeLinkHost, resolveScopeDepth } from '../link/relative-link-host';
 import { openRelativeLink } from '../link/relative-link-opener';
 import { createNonce } from '../security/nonce';
 import { resolveLocalResourceRoots } from '../security/resource-scope';
@@ -207,6 +212,12 @@ export class HtmlCustomEditorProvider implements vscode.CustomEditorProvider<Htm
 
   private readonly backupDiscarder: BackupDiscarder;
 
+  // One for every view, so that images pasted into any view are saved one at a time.
+  private readonly pastedImageSaver: PastedImageSaver;
+
+  // Ports for the image files picked from the image dialogs of the views.
+  private readonly imageFilePorts: ImageFilePickPorts;
+
   // Keyed by the document object. Recovery opens a different document with the same URI, so a URI cannot tell the old
   // document from the new one.
   private readonly backupOwners = new WeakMap<HtmlCustomDocument, DocumentBackupOwners>();
@@ -269,6 +280,7 @@ export class HtmlCustomEditorProvider implements vscode.CustomEditorProvider<Htm
     private readonly exportPdfPorts: ExportPdfPorts,
     private readonly protectionParentUri: vscode.Uri,
     private readonly testMode: boolean,
+    private readonly isExtensionRemote: boolean,
     private readonly sidebarLayoutStore: SidebarLayoutStore,
     private readonly commentPopupWidthStore: CommentPopupWidthStore,
   ) {
@@ -291,6 +303,8 @@ export class HtmlCustomEditorProvider implements vscode.CustomEditorProvider<Htm
       this.backupStore,
       this.restoreRecordStore,
     );
+    this.pastedImageSaver = new PastedImageSaver(createPastedImagePorts(errorReporter));
+    this.imageFilePorts = createImageFilePorts(errorReporter);
   }
 
   /**
@@ -337,6 +351,7 @@ export class HtmlCustomEditorProvider implements vscode.CustomEditorProvider<Htm
       exportPdfPorts,
       vscode.Uri.joinPath(context.storageUri ?? context.globalStorageUri, PROTECTION_BACKUP_FOLDER),
       context.extensionMode === vscode.ExtensionMode.Test,
+      context.extension.extensionKind === vscode.ExtensionKind.Workspace,
       new SidebarLayoutStore(context.globalState),
       new CommentPopupWidthStore(context.globalState),
     );
@@ -635,6 +650,92 @@ export class HtmlCustomEditorProvider implements vscode.CustomEditorProvider<Htm
   }
 
   /**
+   * Saves an image pasted into a view next to the document of that view, and answers the view with where it went.
+   *
+   * The folder comes from the document the message came from, so no value the view sends can choose where the file is
+   * written. Does not wait for the save, so a large image does not hold up later messages from the same panel. The
+   * saver notifies failures itself. The response goes back to the panel that sent the request, since the image goes
+   * into that view.
+   *
+   * @param document The document that sent the message.
+   * @param webview The webview of the panel that received the message.
+   * @param requestId The request ID to answer with.
+   * @param imageType The image type.
+   * @param data The bytes of the image file as base64.
+   */
+  private receivePastedImageSaveRequest(
+    document: HtmlCustomDocument,
+    webview: vscode.Webview,
+    requestId: string,
+    imageType: PastedImageType,
+    data: string,
+  ): void {
+    void this.pastedImageSaver.save(document.sourceUri, imageType, data).then(async (source) => {
+      try {
+        await this.postToView(document, webview, {
+          type: HOST_TO_VIEW_MESSAGE_TYPE.pastedImageSaveResponse,
+          requestId,
+          source,
+        });
+      } catch (error) {
+        // The panel closed while the image was being saved. The file stays, and there is no view left to put it in.
+        this.errorReporter.reportInternalError(
+          `Could not answer a pasted image save request: ${document.sourceUri.toString()}: ${String(error)}`,
+        );
+      }
+    });
+  }
+
+  /**
+   * Tells the user that a pasted image was saved but could not be inserted, naming the saved file.
+   *
+   * Nothing appeared for the paste, even though the user may have made no mistake: a save or a composition in progress
+   * when the image arrived is enough. The file stays where it was saved, and the name lets the user find it. Does not
+   * wait for the notification to close.
+   *
+   * @param document The document that sent the message.
+   * @param source The path of the saved file relative to the document.
+   */
+  private receivePastedImageInsertFailure(document: HtmlCustomDocument, source: string): void {
+    void this.errorReporter.reportUserAction(
+      'imagePaste.insertFailed.message',
+      [],
+      `Could not insert the saved pasted image ${source} into the view of ${document.sourceUri.toString()}`,
+      { name: source },
+    );
+  }
+
+  /**
+   * Lets the user pick an image file for the image dialog of a view, and answers the view with its path.
+   *
+   * The picker opens in the folder of the document the message came from, and the path is decided from that document,
+   * so no value the view sends can change either. Does not wait for the user, so later messages from the same panel
+   * are handled meanwhile. The response goes back to the panel that sent the request, since its dialog waits for it.
+   *
+   * @param document The document that sent the message.
+   * @param webview The webview of the panel that received the message.
+   * @param requestId The request ID to answer with.
+   */
+  private receiveImageFilePickRequest(document: HtmlCustomDocument, webview: vscode.Webview, requestId: string): void {
+    const filterName = this.localizer.getMessage('imageDialog.browseFilter');
+    void pickImageFileSource(document.sourceUri, filterName, this.imageFilePorts).then(async (decision) => {
+      try {
+        await this.postToView(document, webview, {
+          type: HOST_TO_VIEW_MESSAGE_TYPE.imageFilePickResponse,
+          requestId,
+          source: decision?.source ?? null,
+          refusal: decision?.refusal ?? null,
+        });
+      } catch (error) {
+        // The panel closed while the user was picking. There is no dialog left to fill in.
+        this.errorReporter.reportInternalError(
+          `Could not answer an image file pick request: ${document.sourceUri.toString()}: ${String(error)}`,
+        );
+      }
+    });
+  }
+
+  /**
    * Starts relative-link resolution using the document of the panel that received the request as its base.
    *
    * The base is fixed to the source document; it does not inspect the active editor or whether a session exists. The
@@ -865,7 +966,7 @@ export class HtmlCustomEditorProvider implements vscode.CustomEditorProvider<Htm
         }
         // Neither the sync base initialization nor the initial reconcile happens here. The connection happens after
         // the display is confirmed.
-        return (await createInitializeMessage(document.sourceUri, webview, text)).message;
+        return (await createInitializeMessage(document.sourceUri, webview, this.isExtensionRemote, text)).message;
       },
       postToView: async (message) => {
         const webview = findWebview();
@@ -935,6 +1036,7 @@ export class HtmlCustomEditorProvider implements vscode.CustomEditorProvider<Htm
     const created = await createInitializeMessage(
       document.sourceUri,
       webview,
+      this.isExtensionRemote,
       document.lastKnownContent,
     );
     const initialReconcileGate = this.initialReconcileTestGates.get(document.sourceUri.toString());
@@ -2021,12 +2123,16 @@ export class HtmlCustomEditorProvider implements vscode.CustomEditorProvider<Htm
     const historyCoordinator = session?.editHistoryCoordinator;
     const copyHtmlRequester = session?.copyHtmlRequester;
     const pdfExportRequester = session?.pdfExportRequester;
-    // Relative-link resolution and the code block copy do not use the save coordinator, so they are not swallowed when
-    // no session exists. Recording here would leave a failure-looking line even for a request that did its job.
+    // Relative-link resolution, the code block copy, the pasted image save and its insert failure, and the image file
+    // pick do not use the save coordinator, so they are not swallowed when no session exists. Recording here would
+    // leave a failure-looking line even for a request that did its job.
     const needsSaveCoordinator = message.type !== VIEW_TO_HOST_MESSAGE_TYPE.relativeLinkRequested
       && message.type !== VIEW_TO_HOST_MESSAGE_TYPE.codeBlockCopyRequested
       && message.type !== VIEW_TO_HOST_MESSAGE_TYPE.sidebarLayoutChanged
-      && message.type !== VIEW_TO_HOST_MESSAGE_TYPE.commentPopupWidthChanged;
+      && message.type !== VIEW_TO_HOST_MESSAGE_TYPE.commentPopupWidthChanged
+      && message.type !== VIEW_TO_HOST_MESSAGE_TYPE.pastedImageSaveRequested
+      && message.type !== VIEW_TO_HOST_MESSAGE_TYPE.pastedImageInsertFailed
+      && message.type !== VIEW_TO_HOST_MESSAGE_TYPE.imageFilePickRequested;
     if (coordinator === undefined && needsSaveCoordinator) {
       // There is no save coordinator only before the session is registered or after it is disposed.
       // The user can do nothing about it, but without a record there is no way to notice that an
@@ -2089,6 +2195,14 @@ export class HtmlCustomEditorProvider implements vscode.CustomEditorProvider<Htm
       },
       // Bound to the panel that received the message, so the success message returns to the pressed button.
       receiveCodeBlockCopyRequest: (text) => this.receiveCodeBlockCopyRequest(document, webview, text),
+      // Bound to the sender's document and panel, so the file goes next to that document and the answer to that view.
+      receivePastedImageSaveRequest: (requestId, imageType, data) => {
+        this.receivePastedImageSaveRequest(document, webview, requestId, imageType, data);
+      },
+      // Bound to the sender's document, so the notification and the log name the document the image was saved next to.
+      receivePastedImageInsertFailure: (source) => this.receivePastedImageInsertFailure(document, source),
+      // Bound to the sender's document and panel, so the picker opens by that document and the answer goes to that view.
+      receiveImageFilePickRequest: (requestId) => this.receiveImageFilePickRequest(document, webview, requestId),
       receiveSidebarLayout: (change) => this.receiveSidebarLayout(change),
       receiveCommentPopupWidth: (width) => this.receiveCommentPopupWidth(width),
       receiveEditTransaction: (received) => {
@@ -2450,6 +2564,47 @@ function createBackupFileHost(): BackupFileHost {
     delete: async (uri) => {
       await fileSystem.delete(vscode.Uri.parse(uri), { recursive: true, useTrash: false });
     },
+  };
+}
+
+/**
+ * Creates the ports of the pasted image saver with workspace.fs.
+ *
+ * node:fs cannot be resolved in the web extension host, so only the URI-based workspace API is used.
+ *
+ * @param errorReporter The outlet for failure notifications and their causes.
+ */
+function createPastedImagePorts(errorReporter: ErrorReporter): PastedImagePorts {
+  const fileSystem = vscode.workspace.fs;
+  return {
+    exists: async (uri) => {
+      try {
+        await fileSystem.stat(uri);
+        return true;
+      } catch (error) {
+        if (error instanceof vscode.FileSystemError && error.code === 'FileNotFound') {
+          return false;
+        }
+        throw error;
+      }
+    },
+    writeFile: async (uri, bytes) => {
+      await fileSystem.writeFile(uri, bytes);
+    },
+    errorReporter,
+  };
+}
+
+/**
+ * Creates the ports for picking image files.
+ *
+ * @param errorReporter The outlet for logging.
+ */
+function createImageFilePorts(errorReporter: ErrorReporter): ImageFilePickPorts {
+  return {
+    showOpenDialog: (options) => vscode.window.showOpenDialog(options),
+    resolveScopeDepth,
+    errorReporter,
   };
 }
 

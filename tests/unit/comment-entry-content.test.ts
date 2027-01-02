@@ -14,6 +14,8 @@ import {
 } from '../../webview/editing/comment-entry-content';
 import { createContent, readContentHtml } from './helpers/comment-field';
 
+const IMAGE = '<img src="a.png" alt="">';
+
 /**
  * Creates an entry from the HTML of its content, parsed as a document would be.
  *
@@ -64,9 +66,42 @@ describe('Copying entry content into the shape of a field', () => {
         + '<p><br></p><p>five</p>');
   });
 
+  it('the empty line after a line break at the end of bold text becomes an empty paragraph without the bold', () => {
+    expect(copyHtml('a\n<strong>b\n</strong>\nc')).toBe('<p>a</p><p><strong>b</strong></p><p><br></p><p>c</p>');
+  });
+
+  it('a line that holds only what shows nothing, such as an HTML comment, keeps it and gets a br', () => {
+    expect([
+      copyHtml('a\n<!--c-->\nb'),
+      copyHtml('a\n<strong> </strong>\nb'),
+    ]).toEqual(['<p>a</p><p><!--c--><br></p><p>b</p>', '<p>a</p><p><strong> </strong><br></p><p>b</p>']);
+  });
+
+  it('a first or last line that holds only an image is a line of its own, also with indentation, in a format, and next to another image', () => {
+    expect([
+      copyHtml(`${IMAGE}\nab\n${IMAGE}`),
+      copyHtml(`\n  ${IMAGE}\n  ab\n  ${IMAGE}\n`),
+      copyHtml(`<strong>${IMAGE}\n</strong>ab<em>\n${IMAGE}</em>`),
+      copyHtml(`${IMAGE}\n${IMAGE}${IMAGE}\n${IMAGE}`),
+    ]).toEqual([
+      `<p>${IMAGE}</p><p>ab</p><p>${IMAGE}</p>`,
+      `<p>${IMAGE}</p><p>  ab</p><p>  ${IMAGE}</p>`,
+      `<p><strong>${IMAGE}</strong></p><p>ab</p><p><em>${IMAGE}</em></p>`,
+      `<p>${IMAGE}</p><p>${IMAGE}${IMAGE}</p><p>${IMAGE}</p>`,
+    ]);
+  });
+
+  it('lines of whitespace before the first and after the last content, an image included, give no paragraph', () => {
+    expect([copyHtml('\n\n  \nab\n \n'), copyHtml(`\n \n${IMAGE}\n \n`)]).toEqual(['<p>ab</p>', `<p>${IMAGE}</p>`]);
+  });
+
   it('an entry in the block form gives the blocks of its template, and an inline run between them becomes a paragraph', () => {
     expect(copyHtml('<template>\n<h2>title</h2>\n<ul><li>a</li></ul>\n</template>')).toBe('<h2>title</h2><ul><li>a</li></ul>');
     expect(copyHtml('<h2>title</h2>\n<em>x</em> y\n<hr>')).toBe('<h2>title</h2><p><em>x</em> y</p><hr>');
+  });
+
+  it('the whitespace between an image and the text of a run between blocks stays, on either side of the text', () => {
+    expect(copyHtml(`<h2>title</h2>\n${IMAGE} x ${IMAGE}\n<hr>`)).toBe(`<h2>title</h2><p>${IMAGE} x ${IMAGE}</p><hr>`);
   });
 
   it('the copy has no id and its dangerous attributes are quarantined, as when the document is opened', () => {
@@ -84,6 +119,37 @@ describe('Copying entry content into the shape of a field', () => {
 describe('Turning what a field holds into entry content', () => {
   it('paragraphs without attributes are written in the line form, joined by line breaks, with an empty paragraph as an empty line', () => {
     expect(writeHtml('<p>one <strong>two</strong></p>\n<p><br></p><p>three<br>four</p>')).toBe('one <strong>two</strong>\n\nthree\nfour');
+  });
+
+  it('the br that ends a paragraph is not written as a line break, because it opens no line', () => {
+    expect([
+      writeHtml('<p>a</p><p><a name="x"></a><br></p><p>b</p>'),
+      writeHtml('<p>a<br><br></p><p>b</p>'),
+      writeHtml('<p><strong>a<br></strong><br></p><p>b</p>'),
+    ]).toEqual(['a\n<a name="x"></a>\nb', 'a\n\nb', '<strong>a\n</strong>\nb']);
+  });
+
+  it('an element that holds nothing but the br that ends a paragraph is not written either', () => {
+    expect([
+      writeHtml('<p>a</p><p><strong><br></strong></p><p>b</p>'),
+      writeHtml('<p>a<br><span style="color: red"><br></span></p><p>b</p>'),
+    ]).toEqual(['a\n\nb', 'a\n\nb']);
+  });
+
+  it('a source line break inside a paragraph is written as one space together with the indentation around it, in a format too', () => {
+    expect(writeHtml('<p>one\n    two <strong>three \n\tfour</strong></p><p>five</p>'))
+      .toBe('one two <strong>three four</strong>\nfive');
+  });
+
+  it('a source line break at an end of a paragraph or next to a br is not written, as it shows nothing', () => {
+    expect([
+      writeHtml('<p>\n  one\n</p><p>two\n<br>\nthree</p>'),
+      writeHtml('<p>one<br>\n  <em>two</em>\n</p><p>three</p>'),
+    ]).toEqual(['one\ntwo\nthree', 'one\n<em>two</em>\nthree']);
+  });
+
+  it('a source line break inside a paragraph stays as it is in the block form', () => {
+    expect(writeHtml('<h2>title</h2><p>one\n  two</p>')).toBe('<template>\n<h2>title</h2>\n<p>one\n  two</p>\n</template>');
   });
 
   it('a heading, a list, a table or a paragraph with attributes makes the content one template of blocks, each after a line break', () => {
@@ -111,13 +177,14 @@ describe('Turning what a field holds into entry content', () => {
 
   it('copying an entry into a field and writing it back keeps its spelling', () => {
     const lines = 'one <em>two</em>\n\nthree';
+    const images = `${IMAGE}\none\n${IMAGE}`;
     const blocks = '<template>\n<h3>x</h3>\n<ol><li>a</li></ol>\n</template>';
     const quarantined = '<template>\n<p onclick="alert(1)">x</p>\n</template>';
 
-    expect([lines, blocks, quarantined].map((html) => {
+    expect([lines, images, blocks, quarantined].map((html) => {
       const copy = copyEntryContent(createEntry(html), document);
       return readContentHtml(toEntryContent(copy, document));
-    })).toEqual([lines, blocks, quarantined]);
+    })).toEqual([lines, images, blocks, quarantined]);
   });
 
   it('an empty field gives empty content', () => {

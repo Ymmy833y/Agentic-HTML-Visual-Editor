@@ -3,7 +3,7 @@
 <img src="assets/readme/banner.png" alt="Agentic HTML Visual Editor: a WYSIWYG bridge between AI agents and humans" width="100%" />
 
 <p>
-  <a href="https://marketplace.visualstudio.com/items?itemName=YuyaMiyamoto.agentic-html-visual-editor"><img src="https://img.shields.io/badge/VS%20Marketplace-v1.2.2-F59E0B?style=for-the-badge" alt="VS Marketplace version" /></a>
+  <a href="https://marketplace.visualstudio.com/items?itemName=YuyaMiyamoto.agentic-html-visual-editor"><img src="https://img.shields.io/badge/VS%20Marketplace-v1.2.3-F59E0B?style=for-the-badge" alt="VS Marketplace version" /></a>
   <img src="https://img.shields.io/badge/VS%20Code-1.90%2B-F59E0B?style=for-the-badge&logo=visualstudiocode&logoColor=white" alt="VS Code 1.90 or later" />
   <a href="https://github.com/Ymmy833y/Agentic-HTML-Visual-Editor/blob/HEAD/LICENSE"><img src="https://img.shields.io/badge/license-MIT-F97316?style=for-the-badge" alt="MIT License" /></a>
 </p>
@@ -105,7 +105,7 @@ When an agent only answers your comments, the skill has it read the threads that
 | 💡 **Alerts** | GitHub-style Note, Tip, Important, Warning, and Caution blockquotes |
 | 💬 **Review comments** | Threads stored in the HTML, with authors, times, a resolved state, formatted text, and a resizable popup |
 | 🔄 **Change review** | Agent-written insertion, deletion, and replacement marks; accept or reject individually, by selection, or all at once |
-| 🔗 **Links and images** | Dialogs to insert and edit them; `Ctrl`+click follows a link |
+| 🔗 **Links and images** | Dialogs to insert and edit them, and pasted images saved next to the document; `Ctrl`+click follows a link |
 | 📊 **Mermaid diagrams** | Rendered in your VS Code theme, while the file keeps the source |
 | 🔍 **Find and replace** | `Ctrl+F` with match case and whole word, plus lookup by comment ID; `Ctrl+H` to replace |
 | 🧭 **Sidebar** | Separate lists of headings, comment threads, and proposed changes |
@@ -120,7 +120,7 @@ When an agent only answers your comments, the skill has it read the threads that
 ### 🔠 Formatting and Blocks
 
 - Apply bold, italic, strikethrough, inline code, and links from the toolbar. All but strikethrough are also in the floating menu over a selection, and bold, italic, and links have keyboard shortcuts.
-- With only a caret, toggle bold, italic, strikethrough, or inline code for the next text you type. **Clear Formatting** removes inline formatting from a selection and block styles when all of the block's text is selected; links remain.
+- With only a caret, toggle bold, italic, strikethrough, or inline code for the next text you type. **Clear Formatting** removes inline formatting from a selection and block styles when all of the block's text is selected; links remain. It is disabled while there is only a caret.
 - Convert between headings 1–6, paragraphs, and blockquotes from the block type menu. A separate toolbar button toggles code blocks.
 - Blockquotes and alerts can contain headings, paragraphs, lists, and code blocks. `Backspace` at the start of the first text block moves it out of the quote.
 - Type Markdown-style triggers at the start of a block or a table cell, such as `## ` for a heading or `- ` for a list. See [Keyboard Shortcuts](#-keyboard-shortcuts).
@@ -191,6 +191,8 @@ When an agent only answers your comments, the skill has it read the threads that
 
 - Insert and edit links and images in dialogs. `Enter` confirms and `Esc` cancels.
 - Image width and height accept px or %; a number without a unit is treated as px.
+- In the image dialog, **Browse...** picks an image file and fills in its path relative to the document. The image must be in the workspace folder, or in the document's folder for a document outside the workspace. In VS Code for the Web, the button is left out for files on the browser's machine.
+- Paste an image that is on the clipboard without HTML or text, such as a screen capture, to save it next to the document as `image.png`, `image-1.png`, and so on, and insert it at the caret. PNG, JPEG, GIF, and WebP images are saved this way, no existing file is overwritten, and undoing the insertion keeps the saved file. Comment fields work the same way, and also take a dropped image file.
 - `Ctrl`+click (`Cmd`+click on macOS) follows a link, so a plain click keeps the link text editable.
 - Relative file links open in VS Code tabs. The target must be inside the document's workspace folder, or its own directory when outside a workspace. Resolution starts from the HTML file's directory, then tries the workspace folder if the file is missing.
 - A link starting with `/`, such as `/docs/notes.html`, starts from the document's workspace folder. It requires a workspace and never refers to the operating system's root directory.
@@ -204,9 +206,9 @@ When an agent only answers your comments, the skill has it read the threads that
 </p>
 
 - `<pre class="mermaid">` and `<pre><code class="language-mermaid">` blocks render as diagrams in the light or dark theme.
-- Insert a diagram from the toolbar, or click an existing one to edit its source in a dialog.
+- Insert a diagram from the toolbar; it is added when you press **Insert** in the dialog. Click an existing diagram to edit its source.
 - The file keeps the source, never the drawing. Invalid syntax shows an error card, and the source stays editable.
-- Zoom from 50% to 400% with the buttons shown over a diagram or `Ctrl`+wheel (`Cmd`+wheel on macOS). Reset returns to 100%. Zoom does not change the HTML.
+- Zoom from 50% to 400% with the buttons shown over a diagram or `Ctrl`+wheel (`Cmd`+wheel on macOS). The row of buttons shows the current level, and Reset returns to 100%. Zoom does not change the HTML.
 - `Ctrl+A` selects diagrams too, including those at the start or end of the document, so deleting the selection removes them and copying it includes their source.
 
 ### 🔍 Find and Replace

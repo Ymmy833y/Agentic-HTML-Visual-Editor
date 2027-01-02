@@ -215,7 +215,7 @@ describe('English message resource', () => {
     ]).toEqual([9, true]);
   });
 
-  it('gives the nine diagram keys a message in the English resource', () => {
+  it('gives the eleven diagram keys a message in the English resource', () => {
     const keys = [
       'toolbar.diagram',
       'diagram.renderError',
@@ -226,12 +226,14 @@ describe('English message resource', () => {
       'diagramDialog.cancel',
       'diagramDialog.delete',
       'diagramDialog.sourceRequired',
+      'diagramDialog.insertTitle',
+      'diagramDialog.insert',
     ];
 
     expect([
       MESSAGE_KEYS.filter((key) => keys.includes(key)).length,
       keys.every((key) => typeof Reflect.get(englishMessages, key) === 'string'),
-    ]).toEqual([9, true]);
+    ]).toEqual([11, true]);
   });
 
   it('has English messages for the 8 sidebar keys', () => {
@@ -264,17 +266,18 @@ describe('English message resource', () => {
     ]).toEqual([2, true]);
   });
 
-  it('has English messages for the 3 diagram zoom keys', () => {
+  it('has English messages for the 4 diagram zoom keys', () => {
     const keys = [
       'diagramZoom.zoomIn',
       'diagramZoom.zoomOut',
       'diagramZoom.reset',
+      'diagramZoom.level',
     ];
 
     expect([
       MESSAGE_KEYS.filter((key) => keys.includes(key)).length,
       keys.every((key) => typeof Reflect.get(englishMessages, key) === 'string'),
-    ]).toEqual([3, true]);
+    ]).toEqual([4, true]);
   });
 
   it('has English messages for the 10 change mark keys', () => {
@@ -304,6 +307,30 @@ describe('English message resource', () => {
       keys.length,
       keys.every((key) => typeof Reflect.get(englishMessages, key) === 'string'),
     ]).toEqual([17, true]);
+  });
+
+  it('has an English message for each image paste key', () => {
+    const keys = MESSAGE_KEYS.filter((key) => key.startsWith('imagePaste.'));
+
+    expect([
+      keys,
+      keys.every((key) => typeof Reflect.get(englishMessages, key) === 'string'),
+    ]).toEqual([['imagePaste.failed.message', 'imagePaste.insertFailed.message'], true]);
+  });
+
+  it('has English messages for the 4 image file keys', () => {
+    const keys = [
+      'imageDialog.browse',
+      'imageDialog.browseFilter',
+      'imageDialog.browseOutsideScope',
+      'imageDialog.browseNotImage',
+    ];
+    const messages = keys.map((key) => Reflect.get(englishMessages, key));
+
+    expect([
+      MESSAGE_KEYS.filter((key) => keys.includes(key)).length,
+      messages.every((message) => typeof message === 'string' && message.length > 0),
+    ]).toEqual([4, true]);
   });
 
   it('contains no keys that are not defined', () => {

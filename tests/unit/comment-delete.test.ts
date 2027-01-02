@@ -18,6 +18,7 @@ import { createRange, mountRoot, readChildText, readElement, select } from './he
 
 afterEach(() => {
   vi.restoreAllMocks();
+  Reflect.deleteProperty(Selection.prototype, 'modify');
 });
 
 // A comment with characters before and after its annotated text.
@@ -280,6 +281,28 @@ describe('Delete-keeping-entries rule', () => {
     const { result } = runRule(rule, root, 'deleteContentBackward', caretAt(readChildText(readElement(root, '#plain'), 0), 3));
 
     expect([result, root.innerHTML]).toEqual(['pass', html]);
+  });
+
+  it('puts no placeholder break after a comment left without annotated text when characters in an old element such as font follow it on the line', () => {
+    const root = mountRoot(
+      '<p><comment id="c">a<comment-body>n</comment-body></comment><font color="red">b</font></p>',
+    );
+    const annotated = readChildText(readElement(root, 'comment'), 0);
+    // jsdom has no Selection.modify, so the selection it would extend to is given here.
+    Object.defineProperty(Selection.prototype, 'modify', {
+      configurable: true,
+      value: () => {
+        select(createRange(annotated, 0, annotated, 1));
+      },
+    });
+    const rule = createCommentRemoveRule(new CommentShiftRecord(), () => undefined);
+
+    const { result } = runRule(rule, root, 'deleteContentBackward', caretAt(annotated, 1));
+
+    expect([result, root.innerHTML]).toEqual([
+      'edited',
+      '<p><comment id="c"><comment-body>n</comment-body></comment><font color="red">b</font></p>',
+    ]);
   });
 
   it('an exception while deciding the step does not escape, leaves one diagnostic line, and returns "consumed"', () => {

@@ -367,6 +367,23 @@ describe('Matching markers', () => {
     expect([match.quoteLine, serializeRange(match.removal)]).toEqual([true, '-']);
   });
 
+  it('on Enter inside the title of a collapsible section, --- does not match in a paragraph, a div, a line of a bare blockquote or a cell run, while ``` still does', () => {
+    const table = createTable();
+    const createBlock: Readonly<Record<string, (text: string) => string>> = {
+      p: (text) => `<p>${text}</p>`,
+      div: (text) => `<div>${text}</div>`,
+      blockquote: (text) => `<blockquote>${text}</blockquote>`,
+      td: (text) => `<table><tbody><tr><td>${text}</td></tr></tbody></table>`,
+    };
+
+    const matched = Object.entries(createBlock).map(([selector, create]) => ['---', '```'].map((marker) => {
+      const root = mountRoot(`<details open=""><summary>${create(marker)}</summary></details>`);
+      return table.findMatch('enter', root, caretAt(readChildText(readElement(root, selector), 0), 3))?.entry.marker;
+    }));
+
+    expect(matched).toEqual(Object.keys(createBlock).map(() => [undefined, '```']));
+  });
+
   it('does not match in text directly inside a div with a p child, because it is not a convertible block', () => {
     const root = mountRoot('<div>#<p>a</p></div>');
 

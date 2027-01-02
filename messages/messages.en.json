@@ -194,6 +194,8 @@
   "diagramDialog.cancel": "Cancel",
   "diagramDialog.delete": "Delete",
   "diagramDialog.sourceRequired": "Enter the Mermaid source.",
+  "diagramDialog.insertTitle": "Insert Mermaid Diagram",
+  "diagramDialog.insert": "Insert",
   "toolbar.sidebar": "Sidebar",
   "sidebar.name": "Sidebar",
   "sidebar.headings": "Headings",
@@ -207,6 +209,7 @@
   "diagramZoom.zoomIn": "Zoom In",
   "diagramZoom.zoomOut": "Zoom Out",
   "diagramZoom.reset": "Reset Zoom",
+  "diagramZoom.level": "{level}%",
   "sidebar.changes": "Changes",
   "sidebar.noChanges": "No changes",
   "sidebar.acceptAll": "Accept All",
@@ -243,5 +246,11 @@
   "exportPdf.saveDialog.title": "Export as PDF",
   "exportPdf.saveDialog.filter": "PDF",
   "sidebar.acceptSelected": "Accept Selected",
-  "sidebar.rejectSelected": "Reject Selected"
+  "sidebar.rejectSelected": "Reject Selected",
+  "imagePaste.failed.message": "The pasted image could not be saved, so the document was left unchanged.",
+  "imagePaste.insertFailed.message": "The pasted image was saved as {name}, but it could not be inserted, so the document was left unchanged.",
+  "imageDialog.browse": "Browse...",
+  "imageDialog.browseFilter": "Images",
+  "imageDialog.browseOutsideScope": "The selected image is outside the workspace folder (or this file's folder, if the file is outside the workspace), so it cannot be used.",
+  "imageDialog.browseNotImage": "The selected file is not an image."
 }

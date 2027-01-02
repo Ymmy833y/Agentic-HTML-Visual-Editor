@@ -1,5 +1,5 @@
 import { COMMENT_TAG_NAME } from '../../common/index';
-import { isInsidePre } from './block';
+import { isHtmlWhitespaceOnly, isInsidePre } from './block';
 import { hasVisibleContent } from './caret';
 import type { NodeBoundary } from '../selection/selection-position';
 
@@ -14,6 +14,8 @@ export type CommentDepth = 'innermost' | 'outermost';
 // Element names of entries (body and replies). A position reached through one of these directly under a comment is not
 // counted as inside the annotated text.
 const ENTRY_TAG_NAMES: ReadonlySet<string> = new Set([COMMENT_TAG_NAME.body, COMMENT_TAG_NAME.reply]);
+
+const TRAILING_WHITESPACE_PATTERN = /[\t\n\f\r ]*$/u;
 
 /**
  * Returns whether the node is an entry.
@@ -79,6 +81,65 @@ export function isInAnnotatedText(node: Node, comment: Element): boolean {
     child = parent;
   }
   return !isEntry(child);
+}
+
+/**
+ * Returns the end of the annotated text for a node in an entry of a comment, or for the whitespace after one. Changes
+ * neither the tree nor the selection.
+ *
+ * With each entry on a line of its own, the whitespace before the first entry only breaks the line there, so the end
+ * comes before it. With a comment written inside an entry of another, the end is that of the outer one: nothing in that
+ * entry shows, not even the annotated text of the inner comment.
+ *
+ * @param node The node to check.
+ * @param root The editor root.
+ * @returns The position right after the last annotated content, or `undefined` for any other node.
+ */
+export function findAnnotatedTextEnd(node: Node, root: Element): NodeBoundary | undefined {
+  let comment: Element | undefined;
+  let hidden: Node = node;
+  let child: Node = node;
+  for (let parent = node.parentElement; parent !== null && child !== root; parent = parent.parentElement) {
+    if (parent.localName === COMMENT_TAG_NAME.comment && isEntryOrGap(child)) {
+      comment = parent;
+      hidden = child;
+    }
+    child = parent;
+  }
+  if (comment === undefined) {
+    return undefined;
+  }
+
+  for (let content = hidden.previousSibling; content !== null; content = content.previousSibling) {
+    if (isEntryOrGap(content)) {
+      continue;
+    }
+    if (content instanceof Element) {
+      return { container: comment, offset: [...comment.childNodes].indexOf(content) + 1 };
+    }
+    if (content instanceof Text) {
+      const trailing = TRAILING_WHITESPACE_PATTERN.exec(content.data)?.[0] ?? '';
+      const end = content.data.length - (trailing.includes('\n') ? trailing.length : 0);
+      if (end > 0) {
+        return { container: content, offset: end };
+      }
+    }
+  }
+  return { container: comment, offset: 0 };
+}
+
+/**
+ * Returns whether the node is an entry, or whitespace that only separates one from what comes after it.
+ *
+ * @param node A child of a comment.
+ * @returns `true` for an entry, and for whitespace-only text and HTML comments after one.
+ */
+function isEntryOrGap(node: Node): boolean {
+  let current: Node | null = node;
+  while (current instanceof Comment || (current instanceof Text && isHtmlWhitespaceOnly(current.data))) {
+    current = current.previousSibling;
+  }
+  return current !== null && isEntry(current);
 }
 
 /**

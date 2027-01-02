@@ -1,22 +1,18 @@
+import { COMMENT_ENTRY_ORDER } from '../../common/index';
 import { createSerializationTemplate } from '../document/body-serializer';
 import { removeEditingArtifacts } from '../document/editing-artifact';
 import { createMappedCopy } from '../document/inverse-transform';
 import { placeCaretAtStart } from '../editing/caret';
+import { findAnnotatedTextEnd } from '../editing/comment-read';
 import {
   SELECTION_MARKER_DATA,
   insertSelectionMarker,
   readMarkerOffsets,
 } from './selection-marker';
 import { toCharacterOffset } from './selection-position';
-import type { EncodedSelection, NodeBoundary } from './selection-position';
+import type { NodeBoundary, RemappedPosition, RemappedSelection } from './selection-position';
 
-/**
- * Elements that cannot have content.
- *
- * Serialization does not output children of these elements, so a marker inserted inside one would
- * disappear from the string and cause a count mismatch. These positions are not candidates, so the
- * traversal does not descend into them.
- */
+/** Elements that cannot have content. Serialization does not output their children. */
 const VOID_TAG_NAMES: ReadonlySet<string> = new Set([
   'area',
   'base',
@@ -33,6 +29,8 @@ const VOID_TAG_NAMES: ReadonlySet<string> = new Set([
   'wbr',
 ]);
 
+const COMMENT_ENTRY_TAG_NAMES: ReadonlySet<string> = new Set(COMMENT_ENTRY_ORDER);
+
 /** Candidate boundaries in the copy and an index of their character offsets. */
 export interface BoundaryIndex {
   /** The string without markers. This matches the current form of the same tree. */
@@ -46,10 +44,28 @@ export interface BoundaryIndex {
 }
 
 /**
+ * Determines whether an element can contain a selection.
+ *
+ * Serialization does not output the children of an element that cannot have content, nor those of a
+ * `template`, whose content is kept apart from them, so a marker inserted there would cause a count
+ * mismatch. Comment entries are never displayed, so a caret inside one would be out of sight, and an
+ * image or a link could not be inserted at it.
+ *
+ * @param element The element.
+ * @returns `true` if a boundary can be placed inside the element.
+ */
+function canContainSelection(element: Element): boolean {
+  return !VOID_TAG_NAMES.has(element.localName)
+    && !(element instanceof HTMLTemplateElement)
+    && !COMMENT_ENTRY_TAG_NAMES.has(element.localName);
+}
+
+/**
  * Collects positions between element children in document order.
  *
  * Both ends of text are represented as positions between the parent's children that surround the
  * text. Positions within text are not candidates and are resolved later through local serialization.
+ * Neither are positions inside an element that cannot contain a selection.
  *
  * @param parent The container to traverse.
  * @param collected The collected candidates.
@@ -59,7 +75,7 @@ function collectCandidates(parent: Node, collected: NodeBoundary[]): void {
   for (let index = 0; index < children.length; index += 1) {
     collected.push({ container: parent, offset: index });
     const child = children[index];
-    if (child instanceof Element && !VOID_TAG_NAMES.has(child.localName)) {
+    if (child instanceof Element && canContainSelection(child)) {
       collectCandidates(child, collected);
     }
   }
@@ -162,9 +178,10 @@ export function resolveTextOffset(text: Text, serializedLength: number): number 
  * Finds a boundary in the copy from a character offset.
  *
  * A position that does not match a candidate is treated as being inside a tag. It is clamped inside
- * an element that can have content, or immediately before an element that cannot. Clamping a changed
- * line segment to its start commonly places the position within a start tag. Treating that as not
- * found would move the caret to the start of the document after every such replacement.
+ * an element that can contain a selection, or immediately before an element that cannot. Clamping a
+ * changed line segment to its start commonly places the position within a start tag, or within a
+ * comment entry of several lines. Treating that as not found would move the caret to the start of the
+ * document after every such replacement.
  *
  * @param index The boundary index.
  * @param offset A character offset in the index's string.
@@ -189,12 +206,12 @@ export function findBoundaryAtOffset(index: BoundaryIndex, offset: number): Node
   if (following instanceof Text) {
     return { container: following, offset: resolveTextOffset(following, distance) };
   }
-  if (following instanceof Element && !VOID_TAG_NAMES.has(following.localName)) {
+  if (following instanceof Element && canContainSelection(following)) {
     // Inside a start tag. Place the boundary before the element's first child.
     return { container: following, offset: 0 };
   }
-  // This is inside an end tag or a tag for an element that cannot have content. In both cases the
-  // preceding candidate is a valid boundary; the latter cannot contain a selection, so place it before.
+  // This is inside an end tag or an element that cannot contain a selection. In both cases the
+  // preceding candidate is a valid boundary; for the latter, it is the one right before the element.
   return candidate;
 }
 
@@ -279,7 +296,7 @@ export function applySelection(start: NodeBoundary, end: NodeBoundary): boolean 
  * @param root The editor root.
  * @param selection The encoded selection, or `undefined` if none was captured.
  */
-export function restoreSelection(root: Element, selection: EncodedSelection | undefined): void {
+export function restoreSelection(root: Element, selection: RemappedSelection | undefined): void {
   if (selection === undefined) {
     placeCaretAtStart(root);
     return;
@@ -301,7 +318,7 @@ export function restoreSelection(root: Element, selection: EncodedSelection | un
  * @param selection The encoded selection.
  * @returns The range in the current tree. `undefined` if either end cannot be determined.
  */
-export function resolveSelectionRange(root: Element, selection: EncodedSelection): Range | undefined {
+export function resolveSelectionRange(root: Element, selection: RemappedSelection): Range | undefined {
   const boundaries = resolveLiveBoundaries(root, selection);
   if (boundaries === undefined) {
     return undefined;
@@ -326,25 +343,59 @@ export function resolveSelectionRange(root: Element, selection: EncodedSelection
  */
 function resolveLiveBoundaries(
   root: Element,
-  selection: EncodedSelection,
+  selection: RemappedSelection,
 ): { readonly start: NodeBoundary; readonly end: NodeBoundary } | undefined {
   const index = createBoundaryIndex(root);
   if (index === undefined) {
     return undefined;
   }
 
-  const startOffset = toCharacterOffset(index.text, selection.start);
-  const endOffset = toCharacterOffset(index.text, selection.end);
-  if (startOffset === undefined || endOffset === undefined) {
-    return undefined;
-  }
-
-  const start = toLiveBoundary(index, findBoundaryAtOffset(index, startOffset));
-  const end = toLiveBoundary(index, findBoundaryAtOffset(index, endOffset));
+  const start = resolveLiveBoundary(index, selection.start, root);
+  const end = resolveLiveBoundary(index, selection.end, root);
   // Even if only one end is determined, no partial range is made. It is treated as undetermined so that callers can
   // fall back to the safe position.
   if (start === undefined || end === undefined) {
     return undefined;
   }
   return { start, end };
+}
+
+/**
+ * Resolves an encoded position to a boundary in the live tree.
+ *
+ * A position inside a comment entry is moved to the end of the annotated text, and so is a clamped one next to an entry.
+ * The boundary right before an entry may be between two entries, and content inserted there would be annotated text that
+ * comes after an entry.
+ *
+ * A position where a caret was stays there, even right before an entry. The line break before an entry on its own line
+ * can show as a space, and the caret after that space is such a position.
+ *
+ * @param index The boundary index.
+ * @param position The encoded position.
+ * @param root The editor root.
+ * @returns The boundary in the live tree, or `undefined` if it cannot be determined.
+ */
+function resolveLiveBoundary(
+  index: BoundaryIndex,
+  position: RemappedPosition,
+  root: Element,
+): NodeBoundary | undefined {
+  const offset = toCharacterOffset(index.text, position);
+  if (offset === undefined) {
+    return undefined;
+  }
+  const boundary = toLiveBoundary(index, findBoundaryAtOffset(index, offset));
+  if (boundary === undefined) {
+    return undefined;
+  }
+
+  const { container } = boundary;
+  const isInText = container instanceof Text;
+  if (!position.clamped && (isInText || index.offsets.includes(offset))) {
+    return boundary;
+  }
+  // The text can be the whitespace between two entries. After the last entry, nothing follows the boundary.
+  const node = isInText ? container : container.childNodes[boundary.offset] ?? container.lastChild;
+  const textEnd = node === null ? undefined : findAnnotatedTextEnd(node, root);
+  return textEnd ?? boundary;
 }

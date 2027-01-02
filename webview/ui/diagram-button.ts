@@ -1,6 +1,3 @@
-import { findDiagramSources } from '../diagram/diagram-source';
-import { runBlockOperation } from '../editing/block-command';
-import type { BlockCommandPorts } from '../editing/block-command';
 import type { Toolbar } from './toolbar';
 import { TOOLBAR_SLOT } from './toolbar-slots';
 
@@ -13,34 +10,19 @@ import { TOOLBAR_SLOT } from './toolbar-slots';
 export const DIAGRAM_ICON_PATH = 'M3 4h7v5H3z M14 15h7v5h-7z M6.5 9v3.5h11V15';
 
 /**
- * Registers an item into the toolbar's diagram slot.
+ * Registers an item that opens the insert dialog of a diagram when pressed into the toolbar's diagram slot.
  *
- * A press is passed through as a block operation with the command trigger, so the input-stop and composing checks
- * apply. When it inserted a diagram, the dialog of that diagram opens. No pressed state is passed, since this is an
- * insert operation and does not represent a current state.
+ * No pressed state is passed, since this is an insert operation and does not represent a current state. If the
+ * registration is rejected, it returns without throwing and does not stop the other items from being registered.
  *
  * @param toolbar The toolbar to register into.
- * @param ports The block command ports.
- * @param openDialog Opens the dialog of a diagram source block.
+ * @param run The operation to call when pressed.
  */
-export function registerDiagramButton(
-  toolbar: Toolbar,
-  ports: BlockCommandPorts,
-  openDialog: (block: Element) => void,
-): void {
+export function registerDiagramButton(toolbar: Toolbar, run: () => void): void {
   toolbar.register(TOOLBAR_SLOT.diagram, {
     kind: 'button',
     messageKey: 'toolbar.diagram',
     iconPath: DIAGRAM_ICON_PATH,
-    run: () => {
-      const root = ports.readEditorRoot();
-      const before = new Set(root === undefined ? [] : findDiagramSources(root));
-      runBlockOperation(ports, { kind: 'insertDiagram' }, 'command');
-      // The inserted diagram is the one that was not there before.
-      const inserted = root === undefined ? undefined : findDiagramSources(root).find((block) => !before.has(block));
-      if (inserted !== undefined) {
-        openDialog(inserted);
-      }
-    },
+    run,
   });
 }

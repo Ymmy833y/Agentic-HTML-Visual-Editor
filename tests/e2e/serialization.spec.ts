@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 
 import { EDITOR_ROOT_ELEMENT_ID } from '../../common/index';
+import { EDITOR_ROOT, focusEditor, openEditor, placeCaret, readTextBox } from './helpers/editing';
 import { PROBE_BUNDLE_PATH, openWebviewHost, sendToWebview } from './helpers/page';
 
 const AUTHORING_GUIDE_BODY = [
@@ -54,5 +55,68 @@ test.describe('serialization', () => {
 
     await expect(page.locator(`#${EDITOR_ROOT_ELEMENT_ID} [onclick]`)).toHaveCount(0);
     await expect(page.locator(`#${EDITOR_ROOT_ELEMENT_ID} [href]`)).toHaveCount(0);
+  });
+
+  for (const { format, word } of [
+    { format: 'bold', word: '<strong>ab</strong>' },
+    { format: 'italics', word: '<em>ab</em>' },
+    { format: 'underline', word: '<span style="text-decoration: underline">ab</span>' },
+    { format: 'strikethrough', word: '<s>ab</s>' },
+    { format: 'a text color', word: '<span style="color: red">ab</span>' },
+    { format: 'inline code', word: '<code>ab</code>' },
+  ]) {
+    test(`keeps a line break entered right after a word in ${format} when the saved body is opened again`, async ({ page }) => {
+      await openEditor(page, `<p>${word}cd</p>`);
+      await focusEditor(page);
+      await placeCaret(page, { selector: `${EDITOR_ROOT} > p > *`, childIndex: 0, offset: 2 });
+      await page.keyboard.press('Shift+Enter');
+
+      const saved = await page.evaluate(() => window.__serializationProbe?.()?.body);
+      await openEditor(page, saved ?? '');
+
+      const [first, second] = [await readTextBox(page, 'ab'), await readTextBox(page, 'cd')];
+      expect(second.top).toBeGreaterThan(first.bottom);
+    });
+  }
+
+  for (const { block, body } of [
+    { block: 'paragraph', body: '<p><a id="x"></a>ab</p>' },
+    { block: 'heading', body: '<h2><a class="anchor" id="x"></a>ab</h2>' },
+  ]) {
+    test(`keeps the height and the bookmark of a ${block} emptied of its text when the saved body is opened again`, async ({ page }) => {
+      await openEditor(page, body);
+      const emptied = page.locator(`${EDITOR_ROOT} > *`);
+      const height = (await emptied.boundingBox())?.height;
+      await focusEditor(page);
+      await placeCaret(page, { selector: `${EDITOR_ROOT} > *`, childIndex: 1, offset: 2 });
+      await page.keyboard.press('Backspace');
+      await page.keyboard.press('Backspace');
+
+      const saved = await page.evaluate(() => window.__serializationProbe?.()?.body);
+      await openEditor(page, saved ?? '');
+
+      await expect(emptied).toHaveText('');
+      expect((await emptied.boundingBox())?.height).toBe(height);
+      await expect(emptied.locator('#x')).toHaveCount(1);
+    });
+  }
+
+  test('joins the next paragraph on the same line when a line typed between bold text and a bookmark was deleted before the save', async ({ page }) => {
+    await openEditor(page, '<p><strong>ab</strong><a id="x"></a></p><p>cd</p>');
+    await focusEditor(page);
+    await placeCaret(page, { selector: `${EDITOR_ROOT} strong`, childIndex: 0, offset: 2 });
+    for (const key of ['Shift+Enter', 'e', 'Backspace', 'Backspace']) {
+      await page.keyboard.press(key);
+    }
+
+    const saved = await page.evaluate(() => window.__serializationProbe?.()?.body);
+    await openEditor(page, saved ?? '');
+    await focusEditor(page);
+    await placeCaret(page, { selector: `${EDITOR_ROOT} > p:last-child`, childIndex: 0, offset: 0 });
+    await page.keyboard.press('Backspace');
+
+    const [first, second] = [await readTextBox(page, 'ab'), await readTextBox(page, 'cd')];
+    expect(second.left).toBe(first.right);
+    expect(second.top).toBeLessThan(first.bottom);
   });
 });

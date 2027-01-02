@@ -79,6 +79,21 @@ describe('serialization through markers', () => {
     expect(markers?.text).toBe(currentForm(root));
   });
 
+  it.each([
+    '<p><a id="x"></a><br></p>',
+    '<p>a<br><a id="x"></a></p>',
+  ])('matches the br decision of the current form when inserted inside a bookmark: %s', (html) => {
+    const root = buildRoot(html);
+    const bookmark = root.querySelector('a');
+    if (bookmark === null) {
+      throw new Error('The test input contains no a');
+    }
+
+    const markers = serializeWithSelectionMarkers(root, [{ container: bookmark, offset: 0 }]);
+
+    expect(markers?.text).toBe(currentForm(root));
+  });
+
   it('encodes a boundary in an empty block without a text node as a character offset', () => {
     const root = buildRoot('<p><br></p>');
     const paragraph = root.children[0];

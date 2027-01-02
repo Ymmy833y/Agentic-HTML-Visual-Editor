@@ -15,6 +15,8 @@ import {
   openEditor,
   placeCaret,
   readBodyHtml,
+  selectAll,
+  tripleClickLine,
 } from './helpers/editing';
 import { getOutboundMessages } from './helpers/page';
 
@@ -22,6 +24,8 @@ const BODY = '\n<p>abcd</p>\n';
 const QUOTE_BODY = '\n<blockquote>abcd</blockquote>\n';
 const PROLOGUE = '<!DOCTYPE html>\n<html><body>';
 const EPILOGUE = '</body></html>';
+
+const DIAGRAM = '<pre class="mermaid">flowchart TD\n  A --&gt; B</pre>';
 
 const TOOLBAR = `#${TOOLBAR_ELEMENT_ID}`;
 const MENU = `.${BLOCK_TYPE_MENU_CLASS}`;
@@ -361,6 +365,32 @@ test.describe('applying an alert', () => {
     ]);
   });
 
+  const selectionsOverDiagram = [
+    {
+      name: 'triple-clicking the paragraph right before it',
+      select: async (page: Page): Promise<void> => tripleClickLine(page, 'alpha'),
+      body: `\n<blockquote data-alert="note">alpha</blockquote>\n${DIAGRAM}\n<p>beta</p>\n`,
+    },
+    {
+      name: 'selecting all',
+      select: async (page: Page): Promise<void> => {
+        await focusEditor(page);
+        await selectAll(page);
+      },
+      body: `\n<blockquote data-alert="note">alpha</blockquote>\n${DIAGRAM}\n<blockquote data-alert="note">beta</blockquote>\n`,
+    },
+  ];
+  for (const given of selectionsOverDiagram) {
+    test(`leaves a diagram as it is when Note is pressed after ${given.name}`, async ({ page }) => {
+      await openEditor(page, `\n<p>alpha</p>\n${DIAGRAM}\n<p>beta</p>\n`);
+      await given.select(page);
+
+      await chooseAlertItem(page, ALERT_MESSAGE_KEY.note);
+
+      expect(await readCurrentForm(page)).toBe(given.body);
+    });
+  }
+
   test('sends exactly one committed edit unit to the host for a single alert operation', async ({ page }) => {
     await openEditor(page, BODY);
     await focusEditor(page);
@@ -559,6 +589,26 @@ test.describe('Enter inside a bare blockquote', () => {
     expect(await readBodyHtml(page))
       .toBe('\n<blockquote>ab<strong>cd<br></strong></blockquote>\n<p><br></p>\n');
   });
+
+  for (const { name, attribute } of [
+    { name: 'blockquote', attribute: '' },
+    { name: 'alert', attribute: ' data-alert="note"' },
+  ]) {
+    test(`puts what is typed on the next line outside the comment after one Enter at the end of a comment that ends a bare ${name}`, async ({ page }) => {
+      const comment = '<comment id="c">abcd<comment-body>note</comment-body></comment>';
+      await openEditor(page, `\n<blockquote${attribute}>${comment}</blockquote>\n`);
+      await focusEditor(page);
+      await placeCaret(page, { selector: `${QUOTE} comment`, childIndex: 0, offset: 4 });
+      const before = await readQuoteHeight(page);
+
+      await page.keyboard.press('Enter');
+      const grew = await readQuoteHeight(page) > before;
+      await page.keyboard.type('X');
+
+      expect([grew, await readCurrentForm(page)])
+        .toEqual([true, `\n<blockquote${attribute}>${comment}<br>X</blockquote>\n`]);
+    });
+  }
 
   test('deletes the range and inserts an in-block break for Enter with a range selected inside a bare blockquote', async ({ page }) => {
     await openEditor(page, QUOTE_BODY);

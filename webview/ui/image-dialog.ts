@@ -1,11 +1,12 @@
-import { isRelativeFileHref, trimHref } from '../../common/index';
-import type { Localizer } from '../../common/index';
+import { IMAGE_FILE_REFUSAL, isRelativeFileHref, trimHref } from '../../common/index';
+import type { Localizer, MessageKey } from '../../common/index';
 import { readSelectionRange } from '../editing/caret';
 import { findSelectedImage, readCurrentImageValues } from '../editing/image-edit';
 import type { ImageValues } from '../editing/image-insert';
 import { isFormattingExcluded } from '../editing/inline-format';
 import { buildRequirementLabels } from './action-dialog';
-import type { ActionDialogResult, ActionDialogSpec } from './action-dialog';
+import type { ActionDialogFieldActionResult, ActionDialogResult, ActionDialogSpec } from './action-dialog';
+import type { ImageFilePick } from './image-file-picker';
 
 // The names of the input fields. Also used to look up the input values in the result.
 const FIELD_NAME = {
@@ -25,6 +26,12 @@ const HTTP_URL_PREFIX_PATTERN = /^https?:\/\//iu;
 // A run of ASCII digits, alone or followed by the unit px or %. Values containing full-width characters, signs,
 // decimal points, other units, an uppercase unit or a space before the unit do not match. The digits are captured.
 const SIZE_VALUE_PATTERN = /^([0-9]+)(?:px|%)?$/u;
+
+// The reason shown in the dialog for each refusal of a picked file.
+const PICK_REFUSAL_MESSAGE_KEY: Readonly<Record<NonNullable<ImageFilePick['refusal']>, MessageKey>> = {
+  [IMAGE_FILE_REFUSAL.outsideScope]: 'imageDialog.browseOutsideScope',
+  [IMAGE_FILE_REFUSAL.notImage]: 'imageDialog.browseNotImage',
+};
 
 /**
  * The ports of the image dialog.
@@ -69,12 +76,24 @@ export interface ImageDialogPorts {
    */
   updateImage(image: Element, values: ImageValues, current: ImageValues): boolean;
 
+  /**
+   * Lets the user pick an image file and waits for the host's answer. `undefined` when no image file can be picked, and
+   * the dialog then has no browse button.
+   *
+   * It resolves with the image file source, the reason the picked file cannot be used, or nothing picked, and never
+   * rejects.
+   */
+  readonly pickImageFile: (() => Promise<ImageFilePick>) | undefined;
+
   /** The localizer. */
   readonly localizer: Localizer;
 
   /** Leaves one diagnostic line for maintainers. Not used to notify the user. */
   reportDiagnostic(detail: string): void;
 }
+
+/** The ports the spec of the image dialog is built from. */
+export type ImageDialogSpecPorts = Pick<ImageDialogPorts, 'localizer' | 'pickImageFile'>;
 
 /**
  * Checks the preconditions for inserting an image, opens the image dialog and, on confirm, passes the image
@@ -109,7 +128,7 @@ export async function openImageDialog(ports: ImageDialogPorts): Promise<void> {
       await openImageEditDialog(ports, image);
       return;
     }
-    const result = await ports.openDialog(buildImageDialogSpec(ports.localizer));
+    const result = await ports.openDialog(buildImageDialogSpec(ports));
     // Do nothing on cancel (Esc, the cancel button, or a replacement of the displayed tree).
     if (!result.confirmed) {
       return;
@@ -145,7 +164,7 @@ export async function openImageEditDialog(ports: ImageDialogPorts, image: Elemen
 
   try {
     const current = readCurrentImageValues(image);
-    const result = await ports.openDialog(buildImageDialogSpec(ports.localizer, current));
+    const result = await ports.openDialog(buildImageDialogSpec(ports, current));
     // Do nothing on cancel (Esc, the cancel button, or a replacement of the displayed tree).
     if (!result.confirmed) {
       return;
@@ -161,13 +180,15 @@ export async function openImageEditDialog(ports: ImageDialogPorts, image: Elemen
  *
  * Without current values it is the insert state, with empty fields. With the current values of an existing image
  * it is the edit state, whose title and confirm label say that the image is updated. Both states validate the same
- * way, so a current value that does not pass has to be fixed before confirming.
+ * way, so a current value that does not pass has to be fixed before confirming. Both offer the browse button next to
+ * the path or URL when an image file can be picked.
  *
- * @param localizer The localizer.
+ * @param ports The localizer and the port that picks an image file.
  * @param current The current values of the image being edited. Omitted when inserting.
  * @returns The action dialog spec.
  */
-export function buildImageDialogSpec(localizer: Localizer, current?: ImageValues): ActionDialogSpec {
+export function buildImageDialogSpec(ports: ImageDialogSpecPorts, current?: ImageValues): ActionDialogSpec {
+  const { localizer, pickImageFile } = ports;
   const editing = current !== undefined;
   return {
     title: localizer.getMessage(editing ? 'imageDialog.editTitle' : 'imageDialog.title'),
@@ -177,6 +198,12 @@ export function buildImageDialogSpec(localizer: Localizer, current?: ImageValues
         label: localizer.getMessage('imageDialog.source'),
         initialValue: current?.source ?? '',
         required: true,
+        ...(pickImageFile === undefined ? {} : {
+          action: {
+            label: localizer.getMessage('imageDialog.browse'),
+            run: async () => toFieldActionResult(await pickImageFile(), localizer),
+          },
+        }),
       },
       {
         name: FIELD_NAME.alt,
@@ -202,6 +229,24 @@ export function buildImageDialogSpec(localizer: Localizer, current?: ImageValues
     cancelLabel: localizer.getMessage('imageDialog.cancel'),
     validate: (values) => validateImageValues(readImageValues(values), localizer),
   };
+}
+
+/**
+ * Turns the host's answer to a pick into what the browse button brings back to the path or URL field.
+ *
+ * @param pick The host's answer.
+ * @param localizer The localizer.
+ * @returns The path as the field's value, the reason a picked file cannot be used, or `undefined` when nothing was
+ *   picked, so that the field and the reason shown stay as they are.
+ */
+function toFieldActionResult(pick: ImageFilePick, localizer: Localizer): ActionDialogFieldActionResult {
+  if (pick.source !== null) {
+    return { value: pick.source };
+  }
+  if (pick.refusal !== null) {
+    return { rejection: localizer.getMessage(PICK_REFUSAL_MESSAGE_KEY[pick.refusal]) };
+  }
+  return undefined;
 }
 
 /**

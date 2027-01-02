@@ -63,6 +63,7 @@ import { attachSelectAllKey } from '../editing/diagram-select-all';
 import { updateImage } from '../editing/image-edit';
 import { insertImage } from '../editing/image-insert';
 import type { ImageInsertPorts } from '../editing/image-insert';
+import { ImagePaste, registerImagePasteRule } from '../editing/image-paste';
 import { insertLink } from '../editing/link-insert';
 import { attachListReceivers } from '../editing/list-click';
 import { registerListRules } from '../editing/list-input-rule';
@@ -131,15 +132,16 @@ import { CopiedIcon, registerCopyButton, requestCopy } from '../ui/copy-button';
 import { registerPdfExportButton, requestPdfExport } from '../ui/pdf-export-button';
 import { registerDetailsButton } from '../ui/details-button';
 import { registerDiagramButton } from '../ui/diagram-button';
-import { attachDiagramClick, openDiagramDialog } from '../ui/diagram-dialog';
-import type { DiagramDialogPorts } from '../ui/diagram-dialog';
+import { attachDiagramClick, openDiagramDialog, openDiagramInsertDialog } from '../ui/diagram-dialog';
+import type { DiagramDialogPorts, DiagramInsertDialogPorts } from '../ui/diagram-dialog';
 import { DIAGRAM_ZOOM_ELEMENT_ID, attachDiagramZoom } from '../ui/diagram-zoom';
 import type { DiagramZoom } from '../ui/diagram-zoom';
 import { labelEditorRoot } from '../ui/editor-root-label';
 import { EditorReturn } from '../ui/editor-return';
-import { registerFormatButtons } from '../ui/format-buttons';
+import { registerFormatButtons, updateClearFormattingAvailability } from '../ui/format-buttons';
 import { openImageDialog, openImageEditDialog } from '../ui/image-dialog';
 import type { ImageDialogPorts } from '../ui/image-dialog';
+import { ImageFilePicker } from '../ui/image-file-picker';
 import { attachImageClick, registerImageButton } from '../ui/image-items';
 import { INPUT_STOP_REASON, InputStopController } from '../ui/input-stop';
 import { attachItemBar, registerReachKey } from '../ui/item-bar';
@@ -674,6 +676,9 @@ function applyDocumentText(text: string, target: MountTarget): UnopenableReason 
     target.resourceRootUri,
     (detail) => postDiagnostic(target.channel, detail),
   );
+  // The image paste rule is lost in the same way. It takes only a paste with neither an HTML form nor a text form, so
+  // it comes after the HTML paste rule.
+  registerImagePasteRule(nextEditingSession, imagePaste, createImageInsertPorts(target));
 
   editTransactionController = transactionController;
   deliveryFailureController = failureController;
@@ -826,19 +831,10 @@ function mountInitialDocument(message: InitializeMessage, view: Window, channel:
     }
     void openLinkDialog(linkDialogPorts);
   };
-  // The image ports are also read on every call for the same reason. Only the base URIs hold the values the
-  // mount resolves images with, as they are. A replacement uses the same mount target, so these values do
-  // not change.
-  const imageInsertPorts: ImageInsertPorts = {
-    readEditorRoot,
-    isComposing: () => readEditingSession()?.isComposing === true,
-    isInputStopped: () => viewShell.inputStop.isStopped(),
-    runCommandEdit: (kind, command) => readEditingSession()?.runCommandEdit(kind, command) ?? false,
-    deleteRange: (range) => readEditingSession()?.deleteRange(range),
-    reportDiagnostic: (detail) => postDiagnostic(channel, detail),
-    documentUri: target.documentUri,
-    resourceRootUri: target.resourceRootUri,
-  };
+  const imageInsertPorts = createImageInsertPorts(target);
+  // Decided once and shared with the comment fields, so that no image dialog of the view offers a pick the host cannot
+  // answer with a path.
+  const usableImageFilePicker = message.imageFilePickUnavailable === true ? undefined : imageFilePicker;
   const imageDialogPorts: ImageDialogPorts = {
     readEditorRoot,
     isComposing: () => readEditingSession()?.isComposing === true,
@@ -847,6 +843,7 @@ function mountInitialDocument(message: InitializeMessage, view: Window, channel:
     insertImage: (values) => insertImage(imageInsertPorts, values),
     // The update uses the insertion's ports as they are. It only leaves the range delete unused.
     updateImage: (image, values, current) => updateImage(imageInsertPorts, image, values, current),
+    pickImageFile: usableImageFilePicker === undefined ? undefined : () => usableImageFilePicker.pick(),
     localizer,
     reportDiagnostic: (detail) => postDiagnostic(channel, detail),
   };
@@ -867,6 +864,11 @@ function mountInitialDocument(message: InitializeMessage, view: Window, channel:
     removeDiagram: (block) => removeDiagram(diagramEditPorts, block),
     localizer,
     reportDiagnostic: (detail) => postDiagnostic(channel, detail),
+  };
+  const diagramInsertPorts: DiagramInsertDialogPorts = {
+    blockPorts: blockCommandPorts,
+    openDialog: (spec) => viewShell.actionDialog.open(spec),
+    localizer,
   };
   // A diagram in a comment field opens with the ports of the field, so that the dialog's result goes back into it.
   const openDiagram = (block: Element): void => {
@@ -915,7 +917,15 @@ function mountInitialDocument(message: InitializeMessage, view: Window, channel:
       hasShortcut: (event) => shortcutReceiver?.hasShortcut(event) === true,
     });
     registerTableButton(attached, tablePicker);
-    registerDiagramButton(attached, activeBlockCommandPorts, openDiagram);
+    // While the user writes in a comment field, the diagram goes into the field, as the image does.
+    registerDiagramButton(attached, () => {
+      const editing = readActiveFieldEditing();
+      if (editing !== undefined) {
+        editing.openDiagramInsertDialog();
+        return;
+      }
+      void openDiagramInsertDialog(diagramInsertPorts);
+    });
     // The floating menu is built from the items registered up to this point, so register before it.
     // The link item is copied into the floating menu as well, so it too is registered before the menu is attached.
     registerLinkButton(attached, openLink);
@@ -999,6 +1009,7 @@ function mountInitialDocument(message: InitializeMessage, view: Window, channel:
       readFieldState: () => readActiveField()?.readCaretState(),
       reflect: (state) => {
         reflectToolbarState({ toolbar: attached, blockTypeMenu: menu, localizer }, state);
+        updateClearFormattingAvailability(attached, readActiveRoot());
         // While the user writes in a comment field, the items act on the field, except those that cannot.
         reflectFieldAvailability(
           attached,
@@ -1402,6 +1413,8 @@ function mountInitialDocument(message: InitializeMessage, view: Window, channel:
         isInputStopped: () => viewShell.inputStop.isStopped(),
         wasPopupClosedBy: (event) => viewShell.activation.wasClosedBy(event),
         readClipboardText: () => view.navigator.clipboard.readText(),
+        imagePaste,
+        imageFilePicker: usableImageFilePicker,
         reportDiagnostic: (detail) => postDiagnostic(channel, detail),
       }));
     }
@@ -1655,6 +1668,15 @@ async function handleHostMessage(
       // No button is attached for an unopenable document, so this is dropped. Only the button's look changes and the
       // tree is left alone, so an input stop or a composition does not hold it back.
       codeBlockCopy?.showCopied();
+      return;
+    case HOST_TO_VIEW_MESSAGE_TYPE.pastedImageSaveResponse:
+      // An input stop or a composition at this moment is left to the insertion, which then inserts nothing and has the
+      // host tell the user.
+      imagePaste.handleResponse(message);
+      return;
+    case HOST_TO_VIEW_MESSAGE_TYPE.imageFilePickResponse:
+      // Only the field of an open dialog changes, and the dialog keeps the response of a closed one from it.
+      imageFilePicker.handleResponse(message);
       return;
     case HOST_TO_VIEW_MESSAGE_TYPE.restoreCompleted:
       if (!readShell(view).overlay.dismiss(INPUT_STOP_REASON.restoreIncomplete)) {
@@ -1998,6 +2020,69 @@ const blockCommandPorts: BlockCommandPorts = {
     }
   },
 };
+
+/**
+ * The image paste. One per view, shared by the editor root and the comment fields, and not recreated on document
+ * replacement.
+ *
+ * The response comes through the one host channel of the view, so the requests of every editing area wait in the same
+ * place. A request is sent only after a paste, which comes after the first mount.
+ */
+const imagePaste = new ImagePaste({
+  sendRequest: (message) => {
+    const channel = mountTarget?.channel;
+    if (channel === undefined) {
+      throw new Error('No document is mounted.');
+    }
+    channel.post(message);
+  },
+  sendInsertFailure: (message) => {
+    const channel = mountTarget?.channel;
+    if (channel === undefined) {
+      throw new Error('No document is mounted.');
+    }
+    channel.post(message);
+  },
+  reportDiagnostic: (detail) => blockCommandPorts.reportDiagnostic(detail),
+});
+
+/**
+ * The image file picker of the browse button. One per view, shared by the image dialogs of the editor root and the
+ * comment fields, and not recreated on document replacement, for the same reason as the image paste.
+ */
+const imageFilePicker = new ImageFilePicker({
+  sendRequest: (message) => {
+    const channel = mountTarget?.channel;
+    if (channel === undefined) {
+      throw new Error('No document is mounted.');
+    }
+    channel.post(message);
+  },
+  reportDiagnostic: (detail) => blockCommandPorts.reportDiagnostic(detail),
+});
+
+/**
+ * Creates the image insertion ports of the editor root.
+ *
+ * The image dialog and the image paste share them. The editing session and the input stop change from moment to
+ * moment, so the ports hold no values and read them on every call. Only the base URIs hold the values the mount
+ * resolves images with, as they are. A replacement uses the same mount target, so these values do not change.
+ *
+ * @param target The mount target.
+ * @returns The image insertion ports.
+ */
+function createImageInsertPorts(target: MountTarget): ImageInsertPorts {
+  return {
+    readEditorRoot,
+    isComposing: () => readEditingSession()?.isComposing === true,
+    isInputStopped: () => readShell(target.view).inputStop.isStopped(),
+    runCommandEdit: (kind, command) => readEditingSession()?.runCommandEdit(kind, command) ?? false,
+    deleteRange: (range) => readEditingSession()?.deleteRange(range),
+    reportDiagnostic: (detail) => postDiagnostic(target.channel, detail),
+    documentUri: target.documentUri,
+    resourceRootUri: target.resourceRootUri,
+  };
+}
 
 /**
  * The block command ports that act on the editing area the user writes in: the comment field, or else the editor root.

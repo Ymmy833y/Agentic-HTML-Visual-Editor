@@ -29,6 +29,7 @@ const DIALOG = `#${ACTION_DIALOG_ELEMENT_ID}`;
 const ZOOM_IN = `${BAR} button[aria-label="Zoom In"]`;
 const ZOOM_OUT = `${BAR} button[aria-label="Zoom Out"]`;
 const RESET = `${BAR} button[aria-label="Reset Zoom"]`;
+const LEVEL = `${BAR} > span`;
 
 // A small diagram, drawn narrower than the column.
 const SMALL_BODY = '\n<p>before</p>\n<pre class="mermaid">flowchart TD\n  A --&gt; B</pre>\n<p>after</p>\n';
@@ -112,6 +113,23 @@ async function readTopRight(page: Page, selector: string): Promise<{ top: number
     const rect = element.getBoundingClientRect();
     return { top: rect.top, right: rect.right };
   });
+}
+
+/**
+ * Rests the pointer on a zoom button and reads how it looks.
+ *
+ * @param page The page.
+ * @param selector The button.
+ * @returns Whether it is marked as not pressable, the opacity of its icon, and whether it has a background under the
+ *   pointer.
+ */
+async function readButtonLook(page: Page, selector: string): Promise<(string | boolean | null)[]> {
+  await page.locator(selector).hover();
+  return page.locator(selector).evaluate((button) => [
+    button.getAttribute('aria-disabled'),
+    getComputedStyle(button.querySelector('svg') ?? button).opacity,
+    getComputedStyle(button).backgroundColor !== 'rgba(0, 0, 0, 0)',
+  ]);
 }
 
 /**
@@ -275,6 +293,104 @@ test.describe('Zoom buttons of diagrams', () => {
     await expect(page.locator(`#${TOOLTIP_ELEMENT_ID}`)).toHaveText('Zoom In');
     expect(await page.locator(`${BAR} button`).evaluateAll((buttons) => buttons.map((button) => button.getAttribute('aria-label'))))
       .toEqual(['Zoom In', 'Zoom Out', 'Reset Zoom']);
+  });
+
+  test('show the zoom level at the start of the strip, 100% at first, 125% after zoom in and 150% after a wheel turn with the primary modifier', async ({ page }) => {
+    await openDiagramEditor(page, SMALL_BODY);
+    await waitForMark(page);
+    await hoverDiagram(page);
+    const first = await page.locator(BAR).evaluate((bar) => [bar.firstElementChild?.localName, bar.firstElementChild?.textContent]);
+    await page.locator(ZOOM_IN).click();
+    const pressed = await page.locator(LEVEL).textContent();
+
+    // A key press hides the buttons, so the modifier is held before the pointer brings them up again.
+    await page.keyboard.down('ControlOrMeta');
+    await hoverDiagram(page);
+    await page.mouse.wheel(0, -100);
+    await page.keyboard.up('ControlOrMeta');
+
+    await expect(page.locator(LEVEL)).toHaveText('150%');
+    expect([first, pressed]).toEqual([['span', '100%'], '125%']);
+  });
+
+  test('mark zoom in at 400% and zoom out at 50% as not pressable, with a faded icon and no background under the pointer, and pressing it keeps the width', async ({ page }) => {
+    await openDiagramEditor(page, SMALL_BODY);
+    await waitForMark(page);
+    await hoverDiagram(page);
+    for (let step = 0; step < 5; step += 1) {
+      await page.locator(ZOOM_IN).click();
+    }
+    const top = await readImageWidth(page);
+    const atTop = [await page.locator(LEVEL).textContent(), await readButtonLook(page, ZOOM_IN), await readButtonLook(page, ZOOM_OUT)];
+    // Playwright waits for an element marked aria-disabled to become enabled, so the press is forced; a user's press
+    // lands on it anyway.
+    await page.locator(ZOOM_IN).click({ force: true });
+    const pressedAtTop = await readImageWidth(page);
+    await page.locator(RESET).click();
+    await page.locator(ZOOM_OUT).click();
+    await page.locator(ZOOM_OUT).click();
+    const bottom = await readImageWidth(page);
+    const atBottom = [await page.locator(LEVEL).textContent(), await readButtonLook(page, ZOOM_OUT)];
+
+    await page.locator(ZOOM_OUT).click({ force: true });
+
+    expect([atTop, pressedAtTop, atBottom, await readImageWidth(page)]).toEqual([
+      ['400%', ['true', '0.5', false], ['false', '1', true]],
+      top,
+      ['50%', ['true', '0.5', false]],
+      bottom,
+    ]);
+  });
+
+  test('outline zoom in at 400% with a dashed line under either high contrast class alone, not in light and dark themes, and keep its size', async ({ page }) => {
+    await openDiagramEditor(page, SMALL_BODY);
+    await waitForMark(page);
+    await hoverDiagram(page);
+    for (let step = 0; step < 5; step += 1) {
+      await page.locator(ZOOM_IN).click();
+    }
+    const readLook = (themeClass: string): Promise<{ outline: string; size: number[] }> =>
+      page.locator(ZOOM_IN).evaluate((button, name) => {
+        document.body.classList.add(name);
+        const { width, height } = button.getBoundingClientRect();
+        const look = { outline: getComputedStyle(button).outlineStyle, size: [width, height] };
+        document.body.classList.remove(name);
+        return look;
+      }, themeClass);
+
+    const light = await readLook('vscode-light');
+    const others = [
+      await readLook('vscode-dark'),
+      await readLook('vscode-high-contrast'),
+      await readLook('vscode-high-contrast-light'),
+    ];
+
+    expect([light.outline, ...others]).toEqual([
+      'none',
+      { outline: 'none', size: light.size },
+      { outline: 'dashed', size: light.size },
+      { outline: 'dashed', size: light.size },
+    ]);
+  });
+
+  test('pressing the zoom level changes neither the selection nor the focus', async ({ page }) => {
+    await openDiagramEditor(page, SMALL_BODY);
+    await waitForMark(page);
+    await page.evaluate((rootId) => {
+      document.getElementById(rootId)?.focus();
+      const text = document.querySelector('p')?.firstChild;
+      if (text !== null && text !== undefined) {
+        window.getSelection()?.collapse(text, 2);
+      }
+    }, EDITOR_ROOT_ELEMENT_ID);
+    await hoverDiagram(page);
+
+    await page.locator(LEVEL).click();
+
+    expect([
+      await page.evaluate(() => [window.getSelection()?.anchorNode?.textContent, window.getSelection()?.anchorOffset]),
+      await page.evaluate((rootId) => document.activeElement?.id === rootId, EDITOR_ROOT_ELEMENT_ID),
+    ]).toEqual([['before', 2], true]);
   });
 });
 

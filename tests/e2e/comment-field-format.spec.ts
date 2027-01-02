@@ -2,7 +2,7 @@ import { devices, expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 
 import { HOST_TO_VIEW_MESSAGE_TYPE, MESSAGE_CATALOG_ELEMENT_ID, VIEW_TO_HOST_MESSAGE_TYPE } from '../../common/index';
-import type { MessageKey } from '../../common/index';
+import type { InitializeMessage, MessageKey } from '../../common/index';
 import englishMessages from '../../messages/messages.en.json';
 import { ACTION_DIALOG_ELEMENT_ID } from '../../webview/ui/action-dialog';
 import { ALERT_MESSAGE_KEY } from '../../webview/ui/alert-items';
@@ -19,6 +19,8 @@ import type { ToolbarSlot } from '../../webview/ui/toolbar-slots';
 import { FIELD_UNAVAILABLE_SLOTS } from '../../webview/ui/toolbar-state';
 import { TOOLTIP_ELEMENT_ID } from '../../webview/ui/tooltip';
 import { EDITOR_ROOT, paste, pressPrimaryShortcut, readBodyHtml, writeClipboard } from './helpers/editing';
+import { readImageFilePickRequests } from './helpers/image-file';
+import { SAMPLE_PNG, dispatchFileInput, readPastedImageRequests } from './helpers/image-paste';
 import { FIXTURE_DIRECTORY_URL, PROBE_BUNDLE_PATH, getOutboundMessages, openWebviewHost, sendToWebview } from './helpers/page';
 
 // The view decides the primary modifier from userAgent, but the Desktop Chrome descriptor returns a Windows userAgent
@@ -61,6 +63,14 @@ const FORMATTED_CLIPBOARD = {
   'text/plain': 'bold text\none\ntwo',
 };
 
+// A clipboard whose HTML form has line breaks in the text of its paragraphs, as a page whose source is wrapped has.
+const WRAPPED_CLIPBOARD = {
+  'text/html': '<p>\n  one\n  two <strong>bold\n  text</strong>\n</p>\n<p>three<br>\nfour</p>',
+  'text/plain': 'one two bold text\n\nthree\nfour',
+};
+// The entry it is written as: one line for each line a field shows.
+const WRAPPED_ENTRY = 'one two <strong>bold text</strong>\nthree\nfour';
+
 // A flowchart Mermaid draws.
 const FLOWCHART = 'flowchart TD\n  A --> B';
 
@@ -76,8 +86,14 @@ const NESTED_DOCUMENT_URI = `${FIXTURE_DIRECTORY_URL}docs/page.html`;
  * @param page Page to operate.
  * @param body Body to mount.
  * @param documentUri The document URI. Relative paths of images are not resolved if empty.
+ * @param flags Flags the host attaches to the initialize message. None unless given.
  */
-async function openCommentEditor(page: Page, body: string, documentUri = ''): Promise<void> {
+async function openCommentEditor(
+  page: Page,
+  body: string,
+  documentUri = '',
+  flags: Pick<InitializeMessage, 'imageFilePickUnavailable'> = {},
+): Promise<void> {
   await openWebviewHost(page, PROBE_BUNDLE_PATH);
   await page.evaluate((argument) => {
     const element = document.createElement('script');
@@ -91,6 +107,7 @@ async function openCommentEditor(page: Page, body: string, documentUri = ''): Pr
     text: `${PROLOGUE}${body}${EPILOGUE}`,
     documentUri,
     resourceRootUri: documentUri === '' ? '' : FIXTURE_DIRECTORY_URL,
+    ...flags,
   });
 }
 
@@ -107,6 +124,31 @@ async function typeReply(page: Page, text: string): Promise<void> {
   if (text !== '') {
     await page.keyboard.type(text);
   }
+}
+
+/**
+ * Opens the empty body field of a comment made from the toolbar on the text of the first paragraph.
+ *
+ * @param page Page to operate.
+ */
+async function openBodyField(page: Page): Promise<void> {
+  await page.locator(`${EDITOR_ROOT} p`).first().click({ clickCount: 3 });
+  await page.locator(toolbarItem(TOOLBAR_SLOT.comment)).click();
+  await expect(page.locator(BODY_FIELD)).toBeFocused();
+}
+
+/**
+ * Opens the popup by clicking the annotated text, and edits the first entry with all of its content selected.
+ *
+ * @param page Page to operate.
+ */
+async function openEditField(page: Page): Promise<void> {
+  await page.locator(COMMENT).first().click({ position: { x: 2, y: 5 } });
+  await page.locator(`${POPUP} .comment-thread-entry`).first()
+    .getByRole('button', { name: englishMessages['commentThread.editEntry'], exact: true })
+    .click();
+  await expect(page.locator(EDIT_FIELD)).toBeFocused();
+  await page.keyboard.press('ControlOrMeta+A');
 }
 
 /**
@@ -253,7 +295,7 @@ test.describe('Formatting in a comment field', () => {
     ]).toEqual([[true, true], '<p>run <code>npm</code></p>', 'true']);
   });
 
-  test('while the reply field has focus, only the sidebar, save, comment, copy and PDF items cannot be pressed, and pressing one neither closes the popup nor changes the tree; leaving the field makes them pressable again', async ({ page }) => {
+  test('while the reply field has focus with only a caret, only the sidebar, save, comment, copy, PDF and clear formatting items cannot be pressed, and pressing one neither closes the popup nor changes the tree; leaving the field makes them pressable again', async ({ page }) => {
     await openCommentEditor(page, HUMAN_COMMENT);
     await typeReply(page, 'abc');
     const before = await readBodyHtml(page);
@@ -266,9 +308,26 @@ test.describe('Formatting in a comment field', () => {
     await page.locator(toolbarItem(TOOLBAR_SLOT.comment)).click({ force: true });
 
     await expect(page.locator(POPUP)).toBeVisible();
-    expect([new Set(slots), await readBodyHtml(page)]).toEqual([new Set(FIELD_UNAVAILABLE_SLOTS), before]);
+    expect([new Set(slots), await readBodyHtml(page)])
+      .toEqual([new Set([...FIELD_UNAVAILABLE_SLOTS, TOOLBAR_SLOT.clearFormatting]), before]);
     await page.locator(RESOLVED).focus();
     await expect(page.locator(toolbarItem(TOOLBAR_SLOT.save))).toHaveAttribute('aria-disabled', 'false');
+  });
+
+  test('with only a caret in the reply field, clear formatting cannot be pressed; selecting text makes it pressable, and pressing it removes the format in the field', async ({ page }) => {
+    await openCommentEditor(page, HUMAN_COMMENT);
+    await typeReply(page, '');
+    await pressPrimaryShortcut(page, 'B');
+    await page.keyboard.type('ab');
+    const clear = page.locator(toolbarItem(TOOLBAR_SLOT.clearFormatting));
+    await expect(clear).toHaveAttribute('aria-disabled', 'true');
+    await selectBackward(page, 2);
+    await expect(clear).toHaveAttribute('aria-disabled', 'false');
+
+    await clear.click();
+
+    await expect(page.locator(POPUP)).toBeVisible();
+    expect(await page.locator(REPLY_FIELD).innerHTML()).toBe('<p>ab</p>');
   });
 
   test('moving the selection in the reply field onto and off bold text changes the pressed state of the bold item to match', async ({ page }) => {
@@ -357,6 +416,30 @@ test.describe('Formatting in a comment field', () => {
     expect(pasted).toEqual(['bold', ['one', 'two'], 'color: rgb(255, 0, 0);']);
   });
 
+  test('pasting HTML with line breaks in the text of its paragraphs into the body, reply and edit fields writes and shows one line for each line the field showed', async ({ page }) => {
+    const cases = [
+      { body: '<p>abcd</p>', open: openBodyField, entry: `${COMMENT} > comment-body` },
+      { body: HUMAN_COMMENT, open: (target: Page) => typeReply(target, ''), entry: LAST_REPLY },
+      { body: HUMAN_COMMENT, open: openEditField, entry: `${COMMENT} > comment-body` },
+    ];
+
+    const written: unknown[] = [];
+    for (const { body, open, entry } of cases) {
+      await openCommentEditor(page, body);
+      await open(page);
+      await paste(page, WRAPPED_CLIPBOARD);
+      await expect(page.locator(`${POPUP} [role="textbox"]:focus strong`)).toHaveCount(1);
+      await page.keyboard.press('Enter');
+      written.push([
+        await page.locator(entry).innerHTML(),
+        await page.locator(`${POPUP} .comment-popup-entry`).last().innerHTML(),
+      ]);
+    }
+
+    const shown = '<p>one two <strong>bold text</strong></p><p>three</p><p>four</p>';
+    expect(written).toEqual(cases.map(() => [WRAPPED_ENTRY, shown]));
+  });
+
   test('Ctrl+Shift+V in the empty body field of a comment just made from the toolbar puts in only the text', async ({ page }) => {
     await openCommentEditor(page, '<p>abcd</p>');
     await page.locator(`${EDITOR_ROOT} p`).evaluate((paragraph) => {
@@ -433,6 +516,61 @@ test.describe('Formatting in a comment field', () => {
       .toEqual([true, 'bold', ['a', 'red bold!', 'b']]);
   });
 
+  test('dropping HTML with line breaks in the text of its paragraphs into the reply field writes one line for each line the field showed', async ({ page }) => {
+    await openCommentEditor(page, HUMAN_COMMENT);
+    await typeReply(page, 'ab');
+
+    await page.locator(REPLY_FIELD).evaluate((field, argument) => {
+      const transfer = new DataTransfer();
+      for (const [type, value] of Object.entries(argument)) {
+        transfer.setData(type, value);
+      }
+      const typed = field.querySelector('p')?.firstChild;
+      if (typed === null || typed === undefined) {
+        throw new Error('typed text not found');
+      }
+      field.dispatchEvent(new InputEvent('beforeinput', {
+        inputType: 'insertFromDrop',
+        dataTransfer: transfer,
+        targetRanges: [new StaticRange({ startContainer: typed, startOffset: 1, endContainer: typed, endOffset: 1 })],
+        cancelable: true,
+        bubbles: true,
+      }));
+    }, WRAPPED_CLIPBOARD);
+    await page.keyboard.press('Enter');
+
+    expect(await page.locator(LAST_REPLY).innerHTML()).toBe(`a\n${WRAPPED_ENTRY}\nb`);
+  });
+
+  test('pasting only a PNG into the reply field and answering the request puts the image at the caret in the field and leaves the document body alone', async ({ page }) => {
+    await openCommentEditor(page, HUMAN_COMMENT);
+    await typeReply(page, 'ab');
+    await page.keyboard.press('ArrowLeft');
+    const body = await readBodyHtml(page);
+
+    await dispatchFileInput(page.locator(REPLY_FIELD), [SAMPLE_PNG]);
+    await expect.poll(() => readPastedImageRequests(page)).toHaveLength(1);
+    const [request] = await readPastedImageRequests(page);
+    await sendToWebview(page, {
+      type: HOST_TO_VIEW_MESSAGE_TYPE.pastedImageSaveResponse,
+      requestId: request?.requestId,
+      source: 'sample.png',
+    });
+
+    expect([await page.locator(REPLY_FIELD).innerHTML(), await readBodyHtml(page)])
+      .toEqual(['<p>a<img src="sample.png">b</p>', body]);
+  });
+
+  test('a drop on the reply field that carries only a PNG sends one pasted image save request', async ({ page }) => {
+    await openCommentEditor(page, HUMAN_COMMENT);
+    await typeReply(page, 'ab');
+
+    await dispatchFileInput(page.locator(REPLY_FIELD), [SAMPLE_PNG], {}, 'insertFromDrop');
+
+    await expect.poll(() => readPastedImageRequests(page)).toHaveLength(1);
+    expect((await readPastedImageRequests(page))[0]?.imageType).toBe('image/png');
+  });
+
   test('choosing Heading 2 from Block Type in the reply field keeps the popup open and makes a heading, and Enter writes a reply with the heading in a template and shows it as a heading', async ({ page }) => {
     await openCommentEditor(page, HUMAN_COMMENT);
     await typeReply(page, 'title');
@@ -460,6 +598,47 @@ test.describe('Formatting in a comment field', () => {
     await page.keyboard.press('Enter');
 
     expect([paragraphs, await page.locator(LAST_REPLY).innerHTML()]).toEqual([['one', 'two'], 'one\ntwo']);
+  });
+
+  test('deleting the text after a bookmark pasted into the reply field leaves one empty line, and Enter writes and shows the reply with that one empty line', async ({ page }) => {
+    await openCommentEditor(page, HUMAN_COMMENT);
+    await typeReply(page, 'a');
+    await page.keyboard.press('Shift+Enter');
+    await paste(page, { 'text/html': '<p><a name="s"></a>bc</p><p>d</p>', 'text/plain': 'bc\n\nd' });
+    await expect(page.locator(`${REPLY_FIELD} > p`)).toHaveText(['a', 'bc', 'd']);
+    // From after the d to the end of the line above it.
+    await page.keyboard.press('ArrowLeft');
+    await page.keyboard.press('ArrowLeft');
+
+    await page.keyboard.press('Backspace');
+    await page.keyboard.press('Backspace');
+    const paragraphs = await page.locator(`${REPLY_FIELD} > p`).allTextContents();
+    await page.keyboard.press('Enter');
+
+    expect([
+      paragraphs,
+      await page.locator(LAST_REPLY).innerHTML(),
+      await page.locator(`${POPUP} .comment-popup-entry`).last().innerHTML(),
+    ]).toEqual([['a', '', 'd'], 'a\n<a name="s"></a>\nd', '<p>a</p><p><br></p><p>d</p>']);
+  });
+
+  test('selecting and deleting the last line of a paragraph pasted into the reply field leaves one empty line, and Enter writes and shows the reply with that one empty line', async ({ page }) => {
+    await openCommentEditor(page, HUMAN_COMMENT);
+    await typeReply(page, '');
+    await paste(page, { 'text/html': '<p>one<br>two</p><p>three</p>', 'text/plain': 'one\ntwo\n\nthree' });
+    await expect(page.locator(`${REPLY_FIELD} > p`)).toHaveText(['onetwo', 'three']);
+    // From after "three" to the end of the line above it.
+    await page.keyboard.press('Home');
+    await page.keyboard.press('ArrowLeft');
+    await selectBackward(page, 3);
+
+    await page.keyboard.press('Delete');
+    await page.keyboard.press('Enter');
+
+    expect([
+      await page.locator(LAST_REPLY).innerHTML(),
+      await page.locator(`${POPUP} .comment-popup-entry`).last().innerHTML(),
+    ]).toEqual(['one\n\nthree', '<p>one</p><p><br></p><p>three</p>']);
   });
 
   test('Ctrl+Shift+V after Backspace merges an empty line made with Shift+Enter in the reply field puts the text at the start of the line', async ({ page }) => {
@@ -612,6 +791,34 @@ test.describe('Formatting in a comment field', () => {
       (image: HTMLImageElement) => image.naturalWidth,
     )).toBeGreaterThan(0);
     expect(await page.locator(LAST_REPLY).innerHTML()).toBe(`<img src="${IMAGE_PATH}">`);
+  });
+
+  test('pressing the browse button of the image dialog opened from the reply field sends one image file pick request, and the answered path goes in the path or URL field', async ({ page }) => {
+    await openCommentEditor(page, HUMAN_COMMENT);
+    await typeReply(page, '');
+    await page.locator(toolbarItem(TOOLBAR_SLOT.image)).click();
+
+    await page.locator(DIALOG).getByRole('button', { name: englishMessages['imageDialog.browse'], exact: true }).click();
+    await expect.poll(() => readImageFilePickRequests(page)).toHaveLength(1);
+    const [request] = await readImageFilePickRequests(page);
+    await sendToWebview(page, {
+      type: HOST_TO_VIEW_MESSAGE_TYPE.imageFilePickResponse,
+      requestId: request?.requestId,
+      source: IMAGE_PATH,
+      refusal: null,
+    });
+
+    await expect(page.getByLabel(englishMessages['imageDialog.source'], { exact: true })).toHaveValue(IMAGE_PATH);
+  });
+
+  test('the image dialog opened from the reply field has no browse button when the initialize message says that no image file can be picked', async ({ page }) => {
+    await openCommentEditor(page, HUMAN_COMMENT, '', { imageFilePickUnavailable: true });
+    await typeReply(page, '');
+
+    await page.locator(toolbarItem(TOOLBAR_SLOT.image)).click();
+
+    expect(await page.locator(`${DIALOG} button`).allTextContents())
+      .toEqual([englishMessages['imageDialog.cancel'], englishMessages['imageDialog.insert']]);
   });
 
   test('editing an entry in the block form opens the field with its blocks, and committing after changing its text keeps the blocks', async ({ page }) => {

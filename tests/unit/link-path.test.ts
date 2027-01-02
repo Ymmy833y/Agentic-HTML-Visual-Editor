@@ -1,13 +1,16 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
 
+import { isRelativeFileHref } from '../../common/index';
 import {
   countPathDepth,
   isPathWithinScope,
+  normalizeFilePath,
   readHrefSuffix,
   resolveScopeRootTargetPath,
   resolveTargetPath,
   toPathSegments,
+  toRelativeFileHref,
 } from '../../src/link/link-path';
 
 // Base document. Its base directory is `/ws/docs`.
@@ -164,6 +167,68 @@ describe('path-depth counting', () => {
       countPathDepth('/ws//docs'),
       countPathDepth('/'),
     ]).toEqual([2, 2, 2, 0]);
+  });
+});
+
+describe('the relative href of a file', () => {
+  it('writes a file next to, below, and above the base directory as a path from that directory', () => {
+    expect([
+      toRelativeFileHref('/ws/docs/p.png', DOCUMENT_PATH),
+      toRelativeFileHref('/ws/docs/img/p.png', DOCUMENT_PATH),
+      toRelativeFileHref('/ws/img/p.png', DOCUMENT_PATH),
+    ]).toEqual(['p.png', 'img/p.png', '../img/p.png']);
+  });
+
+  it('percent-encodes a space, number sign, question mark and percent sign in a name, and keeps Japanese as is', () => {
+    const hrefs = [
+      toRelativeFileHref('/ws/docs/a b#c?d%e.png', DOCUMENT_PATH),
+      toRelativeFileHref('/ws/docs/図/構成.png', DOCUMENT_PATH),
+    ];
+
+    expect([hrefs, hrefs.map((href) => resolveTargetPath(href, DOCUMENT_PATH))]).toEqual([
+      ['a%20b%23c%3Fd%25e.png', '図/構成.png'],
+      // The href reads back as the same file.
+      ['/ws/docs/a b#c?d%e.png', '/ws/docs/図/構成.png'],
+    ]);
+  });
+
+  it('prefixes a first segment that reads as a scheme with ./, so that every result is a relative file href', () => {
+    const hrefs = [
+      toRelativeFileHref('/ws/docs/a:b.png', DOCUMENT_PATH),
+      toRelativeFileHref('/ws/docs/img/a:b.png', DOCUMENT_PATH),
+      toRelativeFileHref('/ws/docs/p.png', DOCUMENT_PATH),
+      toRelativeFileHref('/ws/img/p.png', DOCUMENT_PATH),
+    ];
+
+    expect([hrefs, hrefs.every(isRelativeFileHref)]).toEqual([
+      ['./a:b.png', 'img/a:b.png', 'p.png', '../img/p.png'],
+      true,
+    ]);
+  });
+
+  it('prefixes a first segment that starts with a full-width or no-break space with ./, so that trimming the href keeps the space', () => {
+    const paths = [
+      '/ws/docs/\u3000p.png',
+      '/ws/docs/\u00a0img/p.png',
+      '/ws/docs/img/\u3000p.png',
+      '/ws/\u3000p.png',
+    ];
+    const hrefs = paths.map((path) => toRelativeFileHref(path, DOCUMENT_PATH));
+
+    // Resolving trims the href first, as confirming the image dialog does, so each href reads back as the same file.
+    expect([hrefs, hrefs.map((href) => resolveTargetPath(href, DOCUMENT_PATH))]).toEqual([
+      ['./\u3000p.png', './\u00a0img/p.png', 'img/\u3000p.png', '../\u3000p.png'],
+      paths,
+    ]);
+  });
+
+  it('spells a drive letter the way the document does, resolves current and parent segments, and reads a backslash as a separator', () => {
+    expect([
+      normalizeFilePath('/c:/ws/img/p.png', '/C:/ws/a.html'),
+      normalizeFilePath('/ws/docs/../img/./p.png', DOCUMENT_PATH),
+      normalizeFilePath('/ws/docs/a\\b.png', DOCUMENT_PATH),
+      normalizeFilePath('/ws/a\u0000.png', DOCUMENT_PATH),
+    ]).toEqual(['/C:/ws/img/p.png', '/ws/img/p.png', '/ws/docs/a/b.png', undefined]);
   });
 });
 

@@ -141,7 +141,8 @@ interface DiagramZoomArea {
 
 /**
  * Shows the zoom buttons at the top right of the drawn diagram under the pointer, and changes its zoom level when one
- * is pressed or when the wheel is turned over it with the primary modifier.
+ * is pressed or when the wheel is turned over it with the primary modifier. The current zoom level is shown at the
+ * start of the strip, and a button that would not change it is shown as one that cannot be pressed.
  *
  * The buttons live outside the editor root, so they never enter the tree or the body output, and a press on them is
  * not a click on the diagram. One per view, not recreated on document replacement.
@@ -157,12 +158,16 @@ export class DiagramZoom {
   private readonly areas: DiagramZoomArea[] = [];
 
   /**
-   * @param bar The element that holds the buttons.
+   * @param bar The element that holds the zoom level and the buttons.
+   * @param level The element that shows the zoom level.
+   * @param steps The zoom in and zoom out buttons, by what they do.
    * @param platform The shortcut platform. Decides the primary modifier of the wheel.
    * @param ports The ports of the buttons.
    */
   constructor(
     private readonly bar: HTMLElement,
+    private readonly level: HTMLElement,
+    private readonly steps: ReadonlyMap<Exclude<DiagramZoomAction, 'reset'>, HTMLElement>,
     private readonly platform: ShortcutPlatform,
     private readonly ports: DiagramZoomPorts,
   ) {}
@@ -330,11 +335,16 @@ export class DiagramZoom {
   }
 
   /**
-   * Places the buttons against the diagram's current rectangle and the top of the area they can go in.
+   * Shows the diagram's current zoom level, then places the buttons against the diagram's current rectangle and the
+   * top of the area they can go in.
+   *
+   * The level is shown first, because its text changes the width of the strip. The strip is placed by its right edge,
+   * so the buttons keep their places when the number of digits changes.
    *
    * @param block The diagram source block.
    */
   private place(block: Element): void {
+    this.showLevel(this.ports.readZoom(block));
     const size = this.bar.getBoundingClientRect();
     const position = readCodeBlockCopyPlacement(
       block.getBoundingClientRect(),
@@ -343,6 +353,21 @@ export class DiagramZoom {
     );
     this.bar.style.left = `${position.left}px`;
     this.bar.style.top = `${position.top}px`;
+  }
+
+  /**
+   * Shows a zoom level as a percentage, and marks the zoom in and zoom out buttons that would not change it.
+   *
+   * A marked button is still pressed as before and leaves the level as it is; the mark only tells that it does nothing
+   * at this end of the levels.
+   *
+   * @param level The zoom level of the diagram the buttons are shown for.
+   */
+  private showLevel(level: number): void {
+    this.level.textContent = this.ports.localizer.getMessage('diagramZoom.level', { level: Math.round(level * 100) });
+    for (const [action, button] of this.steps) {
+      button.setAttribute('aria-disabled', String(readNextZoomLevel(level, action) === level));
+    }
   }
 }
 
@@ -368,7 +393,13 @@ export function attachDiagramZoom(
   const bar = document.createElement('div');
   bar.id = DIAGRAM_ZOOM_ELEMENT_ID;
   bar.hidden = true;
-  const zoom = new DiagramZoom(bar, platform, ports);
+  // The zoom level comes first, so that the buttons at the right edge keep their places as its width changes.
+  const level = document.createElement('span');
+  // Pressing it must not take focus away from the editor root either.
+  level.addEventListener('mousedown', (event) => event.preventDefault());
+  bar.append(level);
+  const steps = new Map<Exclude<DiagramZoomAction, 'reset'>, HTMLElement>();
+  const zoom = new DiagramZoom(bar, level, steps, platform, ports);
   for (const action of ZOOM_ACTIONS) {
     const button = document.createElement('button');
     button.type = 'button';
@@ -384,6 +415,9 @@ export function attachDiagramZoom(
     button.addEventListener('mousedown', (event) => event.preventDefault());
     button.addEventListener('click', () => zoom.handlePress(action));
     bar.append(button);
+    if (action !== 'reset') {
+      steps.set(action, button);
+    }
   }
   // Inside the editor root they would appear in the body output. Right after it, they come before the floating surfaces
   // appended later, so they stay behind them at the same stacking level.

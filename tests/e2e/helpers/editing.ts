@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test';
+import type { Frame, Page } from '@playwright/test';
 
 import { EDITOR_ROOT_ELEMENT_ID } from '../../../common/index';
 import { PROBE_BUNDLE_PATH, openWebviewHost, sendToWebview } from './page';
@@ -97,6 +97,49 @@ export async function placeCaret(page: Page, position: CaretPosition): Promise<v
     selection?.removeAllRanges();
     selection?.addRange(range);
   }, position);
+}
+
+/** The box of a piece of text on screen, in CSS pixels. */
+export interface TextBox {
+  readonly left: number;
+  readonly right: number;
+  readonly top: number;
+  readonly bottom: number;
+}
+
+/**
+ * Reads the box of the text at the start of a line.
+ *
+ * @param page The target page.
+ * @param text The text at the start of the line.
+ * @returns The box around the given text in the first text node of the editor root that starts with it.
+ */
+export async function readTextBox(page: Page, text: string): Promise<TextBox> {
+  return page.evaluate((argument) => {
+    const root = document.getElementById(argument.rootId);
+    const walker = document.createTreeWalker(root ?? document.body, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      if (node.textContent?.startsWith(argument.text) === true) {
+        const range = document.createRange();
+        range.setStart(node, 0);
+        range.setEnd(node, argument.text.length);
+        const { left, right, top, bottom } = range.getBoundingClientRect();
+        return { left, right, top, bottom };
+      }
+    }
+    throw new Error(`text not found: ${argument.text}`);
+  }, { text, rootId: EDITOR_ROOT_ELEMENT_ID });
+}
+
+/**
+ * Triple-clicks the text at the start of a line, so the browser selects the line as it does for a person.
+ *
+ * @param page The target page.
+ * @param text The text at the start of the line.
+ */
+export async function tripleClickLine(page: Page, text: string): Promise<void> {
+  const box = await readTextBox(page, text);
+  await page.mouse.click((box.left + box.right) / 2, (box.top + box.bottom) / 2, { clickCount: 3 });
 }
 
 /**
@@ -240,9 +283,9 @@ export async function dispatchBeforeInput(page: Page, inputType: string): Promis
 /**
  * Reads the contents of the editor root.
  *
- * @param page The target page.
+ * @param target The target page or frame.
  * @returns The editor root's `innerHTML`.
  */
-export async function readBodyHtml(page: Page): Promise<string> {
-  return page.locator(EDITOR_ROOT).innerHTML();
+export async function readBodyHtml(target: Page | Frame): Promise<string> {
+  return target.locator(EDITOR_ROOT).innerHTML();
 }

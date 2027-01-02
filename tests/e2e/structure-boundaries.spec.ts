@@ -303,6 +303,35 @@ test.describe('noop for deletes at a structure boundary', () => {
     expect(await readBodyHtml(page)).toBe(body);
   });
 
+  for (const { name, structure } of [
+    { name: 'a table', structure: TABLE },
+    { name: 'a list', structure: '<ul>\n<li>cd</li>\n</ul>' },
+    { name: 'a code block', structure: '<pre><code>cd</code></pre>' },
+    { name: 'a details section', structure: '<details>\n<summary>title</summary>\n<p>body</p>\n</details>' },
+  ]) {
+    test(`pressing Delete in the empty last line of a bold paragraph, also right after deleting the text of that line, does not change ${name} after the paragraph, and the next character goes into the line`, async ({ page }) => {
+      await openEditor(page, `\n<p><strong>ab<br><br></strong></p>\n${structure}\n`);
+      await placeCaretAt(page, { selector: `${EDITOR_ROOT} strong`, offset: 2 });
+      await page.keyboard.press('Delete');
+      const unchanged = await readBodyHtml(page);
+      await page.keyboard.type('Z');
+      const typed = await readBodyHtml(page);
+
+      await openEditor(page, `\n<p><strong>ab<br>ef</strong></p>\n${structure}\n`);
+      const line = { selector: `${EDITOR_ROOT} strong`, childIndex: 2 };
+      await selectBetween(page, { ...line, offset: 0 }, { ...line, offset: 2 });
+      await page.keyboard.press('Delete');
+      await page.keyboard.press('Delete');
+      await page.keyboard.type('Z');
+
+      expect([unchanged, typed, await readBodyHtml(page)]).toEqual([
+        `\n<p><strong>ab<br><br></strong></p>\n${structure}\n`,
+        `\n<p><strong>ab<br>Z</strong></p>\n${structure}\n`,
+        `\n<p><strong>ab<br>Z</strong></p>\n${structure}\n`,
+      ]);
+    });
+  }
+
   test('a noop at a boundary sends no immediate notification', async ({ page }) => {
     await openEditor(page, TABLE_THEN_PARAGRAPH);
     await installReceiver(page);
@@ -639,6 +668,30 @@ test.describe('empty standalone block next to a structure', () => {
     expect([await readBodyHtml(page), await readCaret(page)]).toEqual([
       '\n<p>ab</p>\n<table><tbody><tr><td>cd</td><td>ef</td></tr></tbody></table>\n',
       { inside: 'td', text: 'cd', offset: 0 },
+    ]);
+  });
+
+  test('pressing Delete in a paragraph that is only an empty line inside a format moves the caret into the table after it, as in any other empty paragraph', async ({ page }) => {
+    await openEditor(page, '\n<p>ab</p>\n<p><strong><br></strong></p>\n<table><tbody><tr><td>cd</td><td>ef</td></tr></tbody></table>\n');
+    await placeCaretAt(page, { selector: `${EDITOR_ROOT} strong`, offset: 0 });
+
+    await page.keyboard.press('Delete');
+
+    expect([await readBodyHtml(page), await readCaret(page)]).toEqual([
+      '\n<p>ab</p>\n<table><tbody><tr><td>cd</td><td>ef</td></tr></tbody></table>\n',
+      { inside: 'td', text: 'cd', offset: 0 },
+    ]);
+  });
+
+  test('pressing Delete in a paragraph that is only an empty line inside a change mark moves the caret into the list after it', async ({ page }) => {
+    await openEditor(page, '\n<p>ab</p>\n<p><ins data-author="ai"><br></ins></p>\n<ul>\n<li>cd</li>\n</ul>\n');
+    await placeCaretAt(page, { selector: `${EDITOR_ROOT} ins`, offset: 0 });
+
+    await page.keyboard.press('Delete');
+
+    expect([await readBodyHtml(page), await readCaret(page)]).toEqual([
+      '\n<p>ab</p>\n<ul>\n<li>cd</li>\n</ul>\n',
+      { inside: 'li', text: 'cd', offset: 0 },
     ]);
   });
 

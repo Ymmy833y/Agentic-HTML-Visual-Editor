@@ -144,6 +144,34 @@ describe('inserting an in-block break in a blockquote', () => {
 
     expect(quotes.map((quote) => quote.innerHTML)).toEqual(['ab<br><br>', 'c<br>d']);
   });
+
+  it('makes the next line right after a comment that ends the content when called at the end of its annotated text, and leaves the blockquote on the second Enter', () => {
+    const comment = '<comment id="c">ab<comment-body>n</comment-body></comment>';
+    const { root, rules } = registerRules(`<blockquote>${comment}</blockquote>`);
+    const annotated = readElement(root, 'comment');
+    const range = caretAt(annotated.firstChild ?? annotated, 2);
+
+    runRule(rules[0], root, range);
+    const afterFirst = root.innerHTML;
+    runRule(rules[0], root, range);
+
+    expect([afterFirst, root.innerHTML]).toEqual([
+      `<blockquote>${comment}<br><br></blockquote>`,
+      `<blockquote>${comment}<br></blockquote>\n<p><br></p>`,
+    ]);
+  });
+
+  it('inserts one br inside a comment that text follows when called at the end of its annotated text', () => {
+    const { root, rules } = registerRules(
+      '<blockquote><comment id="c">ab<comment-body>n</comment-body></comment>cd</blockquote>',
+    );
+    const annotated = readElement(root, 'comment');
+
+    runRule(rules[0], root, caretAt(annotated.firstChild ?? annotated, 2));
+
+    expect(root.innerHTML)
+      .toBe('<blockquote><comment id="c">ab<br><comment-body>n</comment-body></comment>cd</blockquote>');
+  });
 });
 
 /**

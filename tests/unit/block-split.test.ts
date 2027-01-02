@@ -109,6 +109,15 @@ describe('block split', () => {
 
     expect(target.outerHTML).toBe('<p><br></p>');
   });
+
+  it('keeps the empty last line inside a format element and creates an empty block without the element after it', () => {
+    const root = createRoot('<p><strong>a<br><br></strong></p>');
+    const strong = select(root, 'strong');
+
+    splitBlock(select(root, 'p'), createCollapsedRange(strong, 2));
+
+    expect(root.innerHTML).toBe('<p><strong>a<br><br></strong></p>\n<p><br></p>');
+  });
 });
 
 describe('extracting the tail of a split', () => {

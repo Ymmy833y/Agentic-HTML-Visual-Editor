@@ -22,6 +22,7 @@ const SELECTED_MARK = 'data-ahve-diagram-selected';
 const FLOWCHART = 'flowchart TD\n  A[Start] --> B[End]';
 // The same source as written in HTML, where the arrow's angle bracket is escaped.
 const FLOWCHART_MARKUP = FLOWCHART.replace(/>/g, '&gt;');
+const FLOWCHART_BLOCK = `<pre class="mermaid">${FLOWCHART_MARKUP}</pre>`;
 const DIAGRAM = `${EDITOR_ROOT} pre`;
 const BODY = `\n<p>before</p>\n<pre class="mermaid">${FLOWCHART_MARKUP}</pre>\n<p>after</p>\n`;
 // A body that begins and ends with a diagram, which the browser's select-all leaves out.
@@ -35,7 +36,12 @@ const SOURCE_FIELD = `${DIALOG} textarea`;
 const SAVE_BUTTON = 'diagramDialog.save';
 const CANCEL_BUTTON = 'diagramDialog.cancel';
 const DELETE_BUTTON = 'diagramDialog.delete';
+const INSERT_BUTTON = 'diagramDialog.insert';
+const INSERT_TITLE = 'diagramDialog.insertTitle';
 const REQUIRED_BADGE = 'actionDialog.required';
+// The source the insert dialog starts with, as typed and as written in HTML.
+const SAMPLE = 'graph TD\n  A --> B';
+const SAMPLE_MARKUP = SAMPLE.replace(/>/g, '&gt;');
 
 declare global {
   interface Window {
@@ -432,6 +438,30 @@ test.describe('Editing diagrams in the dialog', () => {
     await expect.poll(() => readBodyOutput(page)).toBe('\n<p>before</p>\n<p>after</p>\n');
   });
 
+  test('typing after deleting a diagram right before another one goes to the start of the paragraph after both', async ({ page }) => {
+    await openEditor(page, `${FLOWCHART_BLOCK}\n${FLOWCHART_BLOCK}\n<p>after</p>`);
+    await waitForDrawing(page, FIRST_DIAGRAM);
+    await clickDiagram(page, FIRST_DIAGRAM);
+    await page.getByRole('button', { name: DELETE_BUTTON }).click();
+    await expect(page.locator(DIALOG)).toHaveCount(0);
+
+    await page.keyboard.type('x');
+
+    expect(await readBodyOutput(page)).toBe(`\n${FLOWCHART_BLOCK}\n<p>xafter</p>`);
+  });
+
+  test('typing after deleting a diagram right after another one that ends the document goes to the end of the paragraph before both', async ({ page }) => {
+    await openEditor(page, `<p>before</p>\n${FLOWCHART_BLOCK}\n${FLOWCHART_BLOCK}`);
+    await waitForDrawing(page, LAST_DIAGRAM);
+    await clickDiagram(page, LAST_DIAGRAM);
+    await page.getByRole('button', { name: DELETE_BUTTON }).click();
+    await expect(page.locator(DIALOG)).toHaveCount(0);
+
+    await page.keyboard.type('x');
+
+    expect(await readBodyOutput(page)).toBe(`<p>beforex</p>\n${FLOWCHART_BLOCK}`);
+  });
+
   test('saving an empty source shows the reason and keeps the dialog open', async ({ page }) => {
     await openEditor(page, BODY);
     await waitForDrawing(page);
@@ -649,20 +679,32 @@ test.describe('Adding a line before a leading diagram', () => {
 });
 
 test.describe('Inserting diagrams', () => {
-  test('the diagram item inserts a drawn sample diagram after the paragraph and opens its dialog', async ({ page }) => {
+  test('the diagram item opens the insert dialog with the sample source and only the cancel and insert buttons, changes nothing while it is open, and Insert puts a drawn diagram after the paragraph', async ({ page }) => {
     await openEditor(page, '<p>ab</p>');
     await selectText(page, { selector: `${EDITOR_ROOT} p`, offset: 2 }, { selector: `${EDITOR_ROOT} p`, offset: 2 });
 
     await page.locator(DIAGRAM_ITEM).click();
+    await expect(page.getByRole('dialog', { name: INSERT_TITLE })).toBeVisible();
+    const opened = [
+      await page.locator(SOURCE_FIELD).inputValue(),
+      await page.locator(`${DIALOG} button`).allTextContents(),
+      await readBodyOutput(page),
+    ];
+    await page.getByRole('button', { name: INSERT_BUTTON }).click();
 
-    await expect(page.locator(SOURCE_FIELD)).toHaveValue('graph TD\n  A --> B');
+    await expect(page.locator(DIALOG)).toHaveCount(0);
     expect([
+      opened,
       await readBodyOutput(page),
       (await waitForDrawing(page)).startsWith('url("data:image/svg+xml'),
-    ]).toEqual(['<p>ab</p>\n<pre class="mermaid">graph TD\n  A --&gt; B</pre>\n<p><br></p>', true]);
+    ]).toEqual([
+      [SAMPLE, [CANCEL_BUTTON, INSERT_BUTTON], '<p>ab</p>'],
+      `<p>ab</p>\n<pre class="mermaid">${SAMPLE_MARKUP}</pre>\n<p><br></p>`,
+      true,
+    ]);
   });
 
-  test('the diagram item inserts the diagram inside a blockquote, right after the line holding the caret', async ({ page }) => {
+  test('Insert in the insert dialog puts the diagram inside a blockquote, right after the line holding the caret', async ({ page }) => {
     await openEditor(page, '<blockquote data-alert="tip">ab<br>cd</blockquote>');
     await selectText(
       page,
@@ -671,11 +713,159 @@ test.describe('Inserting diagrams', () => {
     );
 
     await page.locator(DIAGRAM_ITEM).click();
+    await page.getByRole('button', { name: INSERT_BUTTON }).click();
 
-    await expect(page.locator(SOURCE_FIELD)).toHaveValue('graph TD\n  A --> B');
+    await expect(page.locator(DIALOG)).toHaveCount(0);
     expect(await readBodyOutput(page)).toBe(
-      '<blockquote data-alert="tip"><p>ab</p>\n<pre class="mermaid">graph TD\n  A --&gt; B</pre>\n<p>cd</p></blockquote>',
+      `<blockquote data-alert="tip"><p>ab</p>\n<pre class="mermaid">${SAMPLE_MARKUP}</pre>\n<p>cd</p></blockquote>`,
     );
+  });
+
+  for (const { place, key } of [{ place: 'start', key: 'Home' }, { place: 'end', key: 'End' }]) {
+    test(`Insert with the caret at the ${place} of a bare line between two paragraphs puts the diagram right after the line`, async ({ page }) => {
+      await openEditor(page, '<p>ab</p>cd<p>ef</p>');
+      await selectText(page, { selector: `${EDITOR_ROOT} p`, offset: 0 }, { selector: `${EDITOR_ROOT} p`, offset: 0 });
+      await page.keyboard.press('ArrowDown');
+      await page.keyboard.press(key);
+
+      await page.locator(DIAGRAM_ITEM).click();
+      await page.getByRole('button', { name: INSERT_BUTTON }).click();
+
+      await expect(page.locator(DIALOG)).toHaveCount(0);
+      expect(await readBodyOutput(page)).toBe(
+        `<p>ab</p>\n<p>cd</p>\n<pre class="mermaid">${SAMPLE_MARKUP}</pre><p>ef</p>`,
+      );
+    });
+  }
+
+  test('Insert with a range from a term of a dl in a cell into the bare text after the dl puts the diagram inside the cell, right after that text', async ({ page }) => {
+    await openEditor(page, '<table><tbody><tr><td><dl><dt>ab</dt></dl>cd</td></tr></tbody></table>');
+    await selectText(page, { selector: `${EDITOR_ROOT} dt`, offset: 1 }, { selector: `${EDITOR_ROOT} dt`, offset: 1 });
+    for (let press = 0; press < 3; press += 1) {
+      await page.keyboard.press('Shift+ArrowRight');
+    }
+    const selected = await readSelectionEnds(page);
+
+    await page.locator(DIAGRAM_ITEM).click();
+    await page.getByRole('button', { name: INSERT_BUTTON }).click();
+
+    await expect(page.locator(DIALOG)).toHaveCount(0);
+    expect([selected, await readBodyOutput(page)]).toEqual([
+      ['ab', 1, 'cd', 1],
+      '<table><tbody><tr><td><dl><dt>ab</dt></dl>\n'
+        + `<p>cd</p>\n<pre class="mermaid">${SAMPLE_MARKUP}</pre>\n<p><br></p></td></tr></tbody></table>`,
+    ]);
+  });
+
+  for (const { following, place, after, expected } of [
+    {
+      following: 'another diagram and a paragraph',
+      place: 'to the start of that paragraph',
+      after: `${FLOWCHART_BLOCK}\n<p>cd</p>`,
+      expected: `${FLOWCHART_BLOCK}\n<p>xcd</p>`,
+    },
+    {
+      following: 'only another diagram',
+      place: 'into an empty paragraph added between the two diagrams',
+      after: FLOWCHART_BLOCK,
+      expected: `<p>x</p>\n${FLOWCHART_BLOCK}`,
+    },
+    {
+      following: 'a horizontal rule and a paragraph',
+      place: 'to the start of that paragraph',
+      after: '<hr>\n<p>cd</p>',
+      expected: '<hr>\n<p>xcd</p>',
+    },
+    {
+      following: 'only a blockquote holding a diagram',
+      place: 'into an empty paragraph added before the blockquote',
+      after: `<blockquote>${FLOWCHART_BLOCK}</blockquote>`,
+      expected: `<p>x</p>\n<blockquote>${FLOWCHART_BLOCK}</blockquote>`,
+    },
+    {
+      following: 'a list whose first item holds only a diagram',
+      place: 'to the start of the next item',
+      after: `<ul><li>${FLOWCHART_BLOCK}</li><li>cd</li></ul>`,
+      expected: `<ul><li>${FLOWCHART_BLOCK}</li><li>xcd</li></ul>`,
+    },
+    {
+      following: 'a table whose first cell holds only a diagram',
+      place: 'to the start of the next cell',
+      after: `<table><tbody><tr><td>${FLOWCHART_BLOCK}</td><td>cd</td></tr></tbody></table>`,
+      expected: `<table><tbody><tr><td>${FLOWCHART_BLOCK}</td><td>xcd</td></tr></tbody></table>`,
+    },
+  ]) {
+    test(`typing after Insert with ${following} after the caret goes ${place}`, async ({ page }) => {
+      await openEditor(page, `<p>ab</p>\n${after}`);
+      await selectText(page, { selector: `${EDITOR_ROOT} p`, offset: 2 }, { selector: `${EDITOR_ROOT} p`, offset: 2 });
+      await page.locator(DIAGRAM_ITEM).click();
+      await page.getByRole('button', { name: INSERT_BUTTON }).click();
+      await expect(page.locator(DIALOG)).toHaveCount(0);
+
+      await page.keyboard.type('x');
+
+      expect(await readBodyOutput(page)).toBe(`<p>ab</p>\n<pre class="mermaid">${SAMPLE_MARKUP}</pre>\n${expected}`);
+    });
+  }
+
+  test('Insert after rewriting the source puts a diagram of that source and sends one edit transaction', async ({ page }) => {
+    await openEditor(page, '<p>ab</p>');
+    await selectText(page, { selector: `${EDITOR_ROOT} p`, offset: 2 }, { selector: `${EDITOR_ROOT} p`, offset: 2 });
+    await page.locator(DIAGRAM_ITEM).click();
+
+    await page.locator(SOURCE_FIELD).fill(FLOWCHART);
+    await page.getByRole('button', { name: INSERT_BUTTON }).click();
+
+    await expect(page.locator(DIALOG)).toHaveCount(0);
+    await expect.poll(() => readBodyOutput(page))
+      .toBe(`<p>ab</p>\n<pre class="mermaid">${FLOWCHART_MARKUP}</pre>\n<p><br></p>`);
+    await expect.poll(() => countSent(page, VIEW_TO_HOST_MESSAGE_TYPE.editTransaction)).toBe(1);
+  });
+
+  test('Cancel and Esc in the insert dialog leave the body as it was and send no edit transaction', async ({ page }) => {
+    await openEditor(page, '<p>ab</p>');
+    await selectText(page, { selector: `${EDITOR_ROOT} p`, offset: 2 }, { selector: `${EDITOR_ROOT} p`, offset: 2 });
+    await page.locator(DIAGRAM_ITEM).click();
+    await page.getByRole('button', { name: CANCEL_BUTTON }).click();
+    await expect(page.locator(DIALOG)).toHaveCount(0);
+    await page.locator(DIAGRAM_ITEM).click();
+    await expect(page.locator(SOURCE_FIELD)).toHaveValue(SAMPLE);
+
+    await page.locator(SOURCE_FIELD).press('Escape');
+
+    await expect(page.locator(DIALOG)).toHaveCount(0);
+    // Longer than the debounce of the body output, so an edit would have been sent.
+    await page.waitForTimeout(1000);
+    expect([await readBodyOutput(page), await countSent(page, VIEW_TO_HOST_MESSAGE_TYPE.editTransaction)])
+      .toEqual(['<p>ab</p>', 0]);
+  });
+
+  test('the diagram item opens no dialog in the title of a collapsible section and leaves the body as it was', async ({ page }) => {
+    await openEditor(page, '<details open><summary>ab</summary><p>cd</p></details>');
+    await selectText(
+      page,
+      { selector: `${EDITOR_ROOT} summary`, offset: 1 },
+      { selector: `${EDITOR_ROOT} summary`, offset: 1 },
+    );
+    const before = await readBodyOutput(page);
+
+    await page.locator(DIAGRAM_ITEM).click();
+
+    expect([await page.locator(DIALOG).count(), await readBodyOutput(page)]).toEqual([0, before]);
+  });
+
+  test('the diagram item opens no dialog in a heading that the title of a collapsible section holds and leaves the body as it was', async ({ page }) => {
+    await openEditor(page, '<details open><summary><h3>ab</h3></summary><p>cd</p></details>');
+    await selectText(
+      page,
+      { selector: `${EDITOR_ROOT} summary h3`, offset: 1 },
+      { selector: `${EDITOR_ROOT} summary h3`, offset: 1 },
+    );
+    const before = await readBodyOutput(page);
+
+    await page.locator(DIAGRAM_ITEM).click();
+
+    expect([await page.locator(DIALOG).count(), await readBodyOutput(page)]).toEqual([0, before]);
   });
 });
 

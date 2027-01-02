@@ -86,6 +86,20 @@ describe('deciding the mode and targets', () => {
     ]);
   });
 
+  it('a toggle and a create operation create from the paragraphs of a blockquote when the range ends at the start of the paragraph after it', () => {
+    const root = createRoot('<blockquote><p id="a">a</p><p id="b">b</p></blockquote><p id="c">c</p>');
+    const blocks = [readElement(root, '#a'), readElement(root, '#b')];
+    const range = createSpan(root, ['#a', 0], ['#c', 0]);
+    const operations: readonly ListOperation[] = [
+      { kind: 'toggleList', to: LIST_KIND.bullet },
+      { kind: 'createList', to: LIST_KIND.bullet },
+    ];
+
+    const decided = operations.map((operation) => decideListRewrite(operation, blocks, range, root));
+
+    expect(decided).toEqual(operations.map(() => ({ mode: 'create', blocks, to: LIST_KIND.bullet })));
+  });
+
   it('a toggle creates from a block of the owning item that is not its line', () => {
     const root = createRoot('<ul><li>a<p>b</p></li></ul>');
 

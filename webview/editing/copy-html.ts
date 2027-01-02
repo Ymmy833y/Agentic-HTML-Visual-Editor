@@ -1,6 +1,6 @@
 import { COMMENT_TAG_NAME } from '../../common/index';
 import { serializeBody } from '../document/body-serializer';
-import { removeEditingArtifacts } from '../document/editing-artifact';
+import { BLOCK_DISPLAY_TAG_NAMES, removeEditingArtifacts } from '../document/editing-artifact';
 import { restoreImageSources } from '../document/image-source-resolver';
 import { removeInternalAttributes } from '../document/internal-attribute';
 import { INLINE_RUN_TAG_NAMES, isHtmlWhitespaceOnly } from './block';
@@ -39,48 +39,6 @@ const CELL_TAG_NAMES: ReadonlySet<string> = new Set(['td', 'th']);
 // Column definitions kept even when empty inside a table with visible content. Dropping them loses the column widths
 // at the paste destination.
 const COLUMN_DEFINITION_TAG_NAMES: ReadonlySet<string> = new Set(['colgroup', 'col']);
-
-// Elements the text form surrounds with line breaks. An inert fragment has no rendering, so this lists the element
-// names whose default display is block.
-const TEXT_BLOCK_TAG_NAMES: ReadonlySet<string> = new Set([
-  'address',
-  'article',
-  'aside',
-  'blockquote',
-  'caption',
-  'dd',
-  'details',
-  'dialog',
-  'div',
-  'dl',
-  'dt',
-  'fieldset',
-  'figcaption',
-  'figure',
-  'footer',
-  'form',
-  'h1',
-  'h2',
-  'h3',
-  'h4',
-  'h5',
-  'h6',
-  'header',
-  'hgroup',
-  'hr',
-  'legend',
-  'li',
-  'main',
-  'menu',
-  'nav',
-  'ol',
-  'p',
-  'pre',
-  'section',
-  'summary',
-  'table',
-  'ul',
-]);
 
 // A run of HTML whitespace, collapsed into a single space outside pre. NBSP is displayed without collapsing, so it is
 // not included.
@@ -502,7 +460,7 @@ function collectTextPieces(node: Node, insidePre: boolean, pieces: TextPiece[]):
     return;
   }
 
-  const count = name === 'p' ? 2 : TEXT_BLOCK_TAG_NAMES.has(name) ? 1 : 0;
+  const count = name === 'p' ? 2 : BLOCK_DISPLAY_TAG_NAMES.has(name) ? 1 : 0;
   if (count > 0) {
     pieces.push({ kind: 'break', count });
   }

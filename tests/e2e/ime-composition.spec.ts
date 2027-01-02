@@ -144,4 +144,19 @@ test.describe('IME composition', () => {
 
     expect(await readBodyHtml(page)).toBe('\n<p>\u4e9c</p>\n');
   });
+
+  test('commits plain text into the same line after all the bold text of a paragraph is selected and deleted', async ({ page }) => {
+    await openEditor(page, '\n<p><strong>ab</strong></p>\n<p>cd</p>\n');
+    await focusEditor(page);
+    await placeCaret(page, { selector: `${EDITOR_ROOT} strong`, childIndex: 0, offset: 0 });
+    await page.keyboard.press('Shift+ArrowRight');
+    await page.keyboard.press('Shift+ArrowRight');
+    await page.keyboard.press('Backspace');
+    const ime = await openImeSession(page);
+
+    await ime.send('Input.imeSetComposition', { text: '\u3042', selectionStart: 1, selectionEnd: 1 });
+    await ime.send('Input.insertText', { text: '\u4e9c' });
+
+    expect(await readBodyHtml(page)).toBe('\n<p>\u4e9c</p>\n<p>cd</p>\n');
+  });
 });

@@ -194,6 +194,8 @@
   "diagramDialog.cancel": "キャンセル",
   "diagramDialog.delete": "削除",
   "diagramDialog.sourceRequired": "Mermaid のソースを入力してください。",
+  "diagramDialog.insertTitle": "Mermaid 図の挿入",
+  "diagramDialog.insert": "挿入",
   "toolbar.sidebar": "サイドバー",
   "sidebar.name": "サイドバー",
   "sidebar.headings": "見出し",
@@ -207,6 +209,7 @@
   "diagramZoom.zoomIn": "拡大",
   "diagramZoom.zoomOut": "縮小",
   "diagramZoom.reset": "元の大きさ",
+  "diagramZoom.level": "{level}%",
   "sidebar.changes": "変更",
   "sidebar.noChanges": "変更はありません",
   "sidebar.acceptAll": "すべて承認",
@@ -243,5 +246,11 @@
   "exportPdf.saveDialog.title": "PDF に書き出す",
   "exportPdf.saveDialog.filter": "PDF",
   "sidebar.acceptSelected": "選択を承認",
-  "sidebar.rejectSelected": "選択を却下"
+  "sidebar.rejectSelected": "選択を却下",
+  "imagePaste.failed.message": "貼り付けた画像を保存できなかったため、文書は変更されていません。",
+  "imagePaste.insertFailed.message": "貼り付けた画像を {name} として保存しましたが、挿入できなかったため、文書は変更されていません。",
+  "imageDialog.browse": "参照...",
+  "imageDialog.browseFilter": "画像",
+  "imageDialog.browseOutsideScope": "選んだ画像はワークスペースフォルダーの外にあるため、使えません。ファイルがワークスペースの外にある場合は、そのファイルのフォルダーが範囲になります。",
+  "imageDialog.browseNotImage": "選んだファイルは画像ではありません。"
 }

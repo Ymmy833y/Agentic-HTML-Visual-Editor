@@ -15,7 +15,9 @@ import {
   placeCaret,
   pressPrimaryShortcut,
   readBodyHtml,
+  readTextBox,
   selectAll,
+  tripleClickLine,
 } from './helpers/editing';
 import { IDLE_ICON_COLOR, getOutboundMessages, nameIconStroke } from './helpers/page';
 
@@ -287,49 +289,6 @@ async function selectBetweenTexts(page: Page, start: TextAnchor, end: TextAnchor
   }, { start, end, rootId: EDITOR_ROOT_ELEMENT_ID });
 }
 
-/** The box of a piece of text on screen, in CSS pixels. */
-interface TextBox {
-  readonly left: number;
-  readonly right: number;
-  readonly top: number;
-  readonly bottom: number;
-}
-
-/**
- * Reads the box of the text at the start of a line.
- *
- * @param page The page to operate on.
- * @param text The text at the start of the line.
- * @returns The box around the given text in the first text node of the editor root that starts with it.
- */
-async function readTextBox(page: Page, text: string): Promise<TextBox> {
-  return page.evaluate((argument) => {
-    const root = document.getElementById(argument.rootId);
-    const walker = document.createTreeWalker(root ?? document.body, NodeFilter.SHOW_TEXT);
-    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-      if (node.textContent?.startsWith(argument.text) === true) {
-        const range = document.createRange();
-        range.setStart(node, 0);
-        range.setEnd(node, argument.text.length);
-        const { left, right, top, bottom } = range.getBoundingClientRect();
-        return { left, right, top, bottom };
-      }
-    }
-    throw new Error(`text not found: ${argument.text}`);
-  }, { text, rootId: EDITOR_ROOT_ELEMENT_ID });
-}
-
-/**
- * Triple-clicks the text at the start of a line, so the browser selects the line as it does for a person.
- *
- * @param page The page to operate on.
- * @param text The text at the start of the line.
- */
-async function tripleClickLine(page: Page, text: string): Promise<void> {
-  const box = await readTextBox(page, text);
-  await page.mouse.click((box.left + box.right) / 2, (box.top + box.bottom) / 2, { clickCount: 3 });
-}
-
 /**
  * Clicks to the right of the text of a line, so the browser places the caret as it does for a person.
  *
@@ -553,6 +512,60 @@ test.describe('creating, unwrapping and switching lists', () => {
     expect(await readBodyHtml(page)).toBe('\n<blockquote>ab<br>cd</blockquote>\n<ul><li>ef</li></ul>\n');
   });
 
+  const listsFromLine = [
+    { name: 'bulleted', slot: TOOLBAR_SLOT.bulletList, body: '\n<ul><li>alpha</li></ul>\n<p>beta</p>\n' },
+    { name: 'numbered', slot: TOOLBAR_SLOT.orderedList, body: '\n<ol><li>alpha</li></ol>\n<p>beta</p>\n' },
+  ];
+  for (const given of listsFromLine) {
+    test(`pressing ${given.name} list after triple-clicking a paragraph turns only that paragraph into an item`, async ({ page }) => {
+      await openEditor(page, '\n<p>alpha</p>\n<p>beta</p>\n');
+      await tripleClickLine(page, 'alpha');
+
+      await pressToolbarItem(page, given.slot);
+
+      expect(await readBodyHtml(page)).toBe(given.body);
+    });
+  }
+
+  test('pressing bulleted list after triple-clicking a line of a blockquote turns only that line into an item', async ({ page }) => {
+    await openEditor(page, '\n<blockquote>alpha<br>beta<br>gamma</blockquote>\n');
+    await tripleClickLine(page, 'alpha');
+
+    await pressToolbarItem(page, TOOLBAR_SLOT.bulletList);
+
+    expect(await readBodyHtml(page))
+      .toBe('\n<blockquote><ul><li>alpha</li></ul>\n<p>beta<br>gamma</p></blockquote>\n');
+  });
+
+  const diagram = '<pre class="mermaid">flowchart TD\n  A --&gt; B</pre>';
+  const linesBeforeDiagram = [
+    {
+      name: 'the last paragraph of a blockquote',
+      body: `\n<blockquote><p>alpha</p><p>beta</p></blockquote>\n${diagram}\n<p>gamma</p>\n`,
+      saved: `\n<blockquote><p>alpha</p><ul><li>beta</li></ul></blockquote>\n${diagram}\n<p>gamma</p>\n`,
+    },
+    {
+      name: 'the last line of an alert without paragraphs',
+      body: `\n<blockquote data-alert="note">alpha<br>beta</blockquote>\n${diagram}\n<p>gamma</p>\n`,
+      saved: `\n<blockquote data-alert="note"><p>alpha</p>\n<ul><li>beta</li></ul></blockquote>\n${diagram}\n<p>gamma</p>\n`,
+    },
+    {
+      name: 'the second paragraph of the last item of a list',
+      body: `\n<ul><li><p>alpha</p><p>beta</p></li></ul>\n${diagram}\n<p>gamma</p>\n`,
+      saved: `\n<ul><li><p>alpha</p><ul><li>beta</li></ul></li></ul>\n${diagram}\n<p>gamma</p>\n`,
+    },
+  ];
+  for (const given of linesBeforeDiagram) {
+    test(`pressing bulleted list after triple-clicking ${given.name} turns only that line into an item when a diagram follows`, async ({ page }) => {
+      await openEditor(page, given.body);
+      await tripleClickLine(page, 'beta');
+
+      await pressToolbarItem(page, TOOLBAR_SLOT.bulletList);
+
+      expect(await readSavedBody(page)).toBe(given.saved);
+    });
+  }
+
   test('pressing bulleted list in a bulleted list item turns the item back into a paragraph', async ({ page }) => {
     await openEditor(page, '\n<ul><li>abcd</li></ul>\n');
     await placeCaretInText(page, `${EDITOR_ROOT} li`, 2);
@@ -623,6 +636,19 @@ test.describe('creating, unwrapping and switching lists', () => {
     await pressToolbarItem(page, TOOLBAR_SLOT.bulletList);
 
     expect(await readBodyHtml(page)).toBe('\n<ul><li>ab</li></ul>');
+  });
+
+  test('pressing bulleted list with a selection from the end of a paragraph into the bare text right after it turns both lines into items', async ({ page }) => {
+    await openEditor(page, '<p>ab</p>cd');
+    await selectRange(
+      page,
+      { selector: `${EDITOR_ROOT} p`, childIndex: 0, offset: 2 },
+      { selector: EDITOR_ROOT, childIndex: 1, offset: 1 },
+    );
+
+    await pressToolbarItem(page, TOOLBAR_SLOT.bulletList);
+
+    expect(await readBodyHtml(page)).toBe('<ul><li>ab</li>\n<li>cd</li></ul>');
   });
 
   test('after selecting several paragraphs and pressing bulleted list, the selection still covers the same text as before the operation', async ({ page }) => {
@@ -912,6 +938,17 @@ test.describe('Enter in list items', () => {
       .toEqual(['\n<ul>\n<li><br></li>\n<li>ab<ul><li>c</li></ul></li></ul>\n', ['ab', 0]]);
   });
 
+  test('pressing Enter on an empty line inside a format, in an item that goes on with a paragraph, creates an empty item above that Arrow Up moves into', async ({ page }) => {
+    await openEditor(page, '\n<ul>\n<li>ab</li>\n<li><strong><br></strong>\n<p>cd</p></li>\n</ul>\n');
+    await placeCaretAtElementStart(page, `${EDITOR_ROOT} strong`);
+
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('ArrowUp');
+    await page.keyboard.type('X');
+
+    expect(await readOutline(page)).toEqual(['- ab', '- X', '-', '  cd']);
+  });
+
   test('pressing Enter in the trailing empty paragraph of an item removes the paragraph and creates the next item', async ({ page }) => {
     await openEditor(page, '\n<ul><li>a<ul><li>b</li></ul>\n<p><br></p></li></ul>\n');
     await placeCaretAtElementStart(page, `${EDITOR_ROOT} p`);
@@ -1136,6 +1173,25 @@ test.describe('deleting at list boundaries', () => {
     await page.keyboard.press('Delete');
 
     expect(await readBodyHtml(page)).toBe(body);
+  });
+
+  test('pressing Delete in the empty line of an item whose nested list starts on the next line of the HTML, also right after deleting the text of that line, changes nothing, and the next character goes into the line', async ({ page }) => {
+    const body = '\n<ul>\n<li><br>\n<ul>\n<li>cd</li>\n</ul>\n</li>\n</ul>\n';
+    await openEditor(page, body);
+    await placeCaretAtElementStart(page, `${EDITOR_ROOT} li`);
+    await page.keyboard.press('Delete');
+    const unchanged = await readBodyHtml(page);
+    await page.keyboard.type('X');
+    const typed = await readOutline(page);
+
+    await openEditor(page, '\n<ul>\n<li>ab\n<ul>\n<li>cd</li>\n</ul>\n</li>\n</ul>\n');
+    const line = { selector: `${EDITOR_ROOT} li`, childIndex: 0 };
+    await selectRange(page, { ...line, offset: 0 }, { ...line, offset: 2 });
+    await page.keyboard.press('Delete');
+    await page.keyboard.press('Delete');
+    await page.keyboard.type('X');
+
+    expect([unchanged, typed, await readOutline(page)]).toEqual([body, ['- X', '  - cd'], ['- X', '  - cd']]);
   });
 
   test('pressing Delete at the end of the paragraph of an item whose line is a paragraph merges it with the following paragraph', async ({ page }) => {
@@ -1651,6 +1707,76 @@ test.describe('Enter, Tab and the list buttons on nested lists', () => {
       await placeCaretAtText(page, given.text, 3);
 
       await pressToolbarItem(page, TOOLBAR_SLOT.orderedList);
+
+      expect(await readOutline(page)).toEqual(given.outline);
+    });
+  }
+
+  const operationsAtLineEnd = [
+    {
+      name: 'Tab',
+      body: NESTED_LISTS,
+      text: 'Write the changelog',
+      operate: async (page: Page): Promise<void> => page.keyboard.press('Tab'),
+      outline: ['1. Prepare the build', '  - Update the version', '    - package.json', '    - CHANGELOG', '    - Write the changelogX', '1. Publish'],
+    },
+    {
+      name: 'Tab, with another list after the item',
+      body: '\n<ul>\n<li>alpha</li>\n<li>beta</li>\n</ul>\n<ol>\n<li>gamma</li>\n</ol>\n',
+      text: 'beta',
+      operate: async (page: Page): Promise<void> => page.keyboard.press('Tab'),
+      outline: ['- alpha', '  - betaX', '1. gamma'],
+    },
+    {
+      name: 'Tab, with a space between the formatted words of the item before',
+      body: '\n<ul>\n<li><b>alpha</b> <i>beta</i></li>\n<li>gamma</li>\n<li>delta</li>\n</ul>\n',
+      text: 'gamma',
+      operate: async (page: Page): Promise<void> => page.keyboard.press('Tab'),
+      outline: ['- alpha beta', '  - gammaX', '- delta'],
+    },
+    {
+      name: 'Shift+Tab',
+      body: NESTED_LISTS,
+      text: 'CHANGELOG',
+      operate: async (page: Page): Promise<void> => page.keyboard.press('Shift+Tab'),
+      outline: ['1. Prepare the build', '  - Update the version', '    - package.json', '  - CHANGELOGX', '  - Write the changelog', '1. Publish'],
+    },
+    {
+      name: 'the button of the other list kind',
+      body: NESTED_LISTS,
+      text: 'Write the changelog',
+      operate: async (page: Page): Promise<void> => pressToolbarItem(page, TOOLBAR_SLOT.orderedList),
+      outline: ['1. Prepare the build', '  1. Update the version', '    - package.json', '    - CHANGELOG', '  1. Write the changelogX', '1. Publish'],
+    },
+    {
+      name: 'the button of its own list kind',
+      body: NESTED_LISTS,
+      text: 'CHANGELOG',
+      operate: async (page: Page): Promise<void> => pressToolbarItem(page, TOOLBAR_SLOT.bulletList),
+      outline: ['1. Prepare the build', '  - Update the version', '    - package.json', '    CHANGELOGX', '  - Write the changelog', '1. Publish'],
+    },
+    {
+      name: 'Shift+Tab in a top-level item, which becomes a paragraph',
+      body: '\n<ul>\n<li>alpha</li>\n<li>beta</li>\n</ul>\n',
+      text: 'alpha',
+      operate: async (page: Page): Promise<void> => page.keyboard.press('Shift+Tab'),
+      outline: ['alphaX', '- beta'],
+    },
+    {
+      name: 'the button of its own list kind in a top-level item, which becomes a paragraph',
+      body: '\n<ul>\n<li>alpha</li>\n<li>beta</li>\n</ul>\n',
+      text: 'alpha',
+      operate: async (page: Page): Promise<void> => pressToolbarItem(page, TOOLBAR_SLOT.bulletList),
+      outline: ['alphaX', '- beta'],
+    },
+  ];
+  for (const given of operationsAtLineEnd) {
+    test(`typing goes on at the end of the same line after an operation with the caret at the end of an item: ${given.name}`, async ({ page }) => {
+      await openEditor(page, given.body);
+      await placeCaretAtText(page, given.text, given.text.length);
+
+      await given.operate(page);
+      await page.keyboard.type('X');
 
       expect(await readOutline(page)).toEqual(given.outline);
     });

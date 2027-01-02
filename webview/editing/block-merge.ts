@@ -1,3 +1,4 @@
+import { COMMENT_TAG_NAME } from '../../common/index';
 import {
   BLOCK_SEPARATOR_TEXT,
   INLINE_RUN_TAG_NAMES,
@@ -11,7 +12,7 @@ import {
   isMergeableBlock,
   isSplittableBlock,
 } from './block';
-import { findTrailingPreBreak, placeCaret } from './caret';
+import { findLineEndBreak, findTrailingPreBreak, placeCaret } from './caret';
 import type { RangeDeleteKeep } from './editing-hooks';
 import { FORMAT_ELEMENT_TAG_NAMES } from './inline-format';
 import { STRUCTURE_TAG_NAMES, isStructureCrossingRange, isStructureElement, isTypableLine } from './structure-boundary';
@@ -173,22 +174,28 @@ export function mergeBlocks(previous: Element, next: Element, join: MergeJoin = 
 
   // A trailing `br` shows no line of its own, so the last line of the preceding block ends right before it. Joining
   // after it would put the moved content, the caret, and whatever is pasted next, on a line below an empty one.
-  const lineEnd = join === 'lastLine' ? readTrailingBreak(previous) : undefined;
+  const lineEnd = join === 'lastLine' ? findLineEndBreak(previous) : undefined;
+  // Only a delete at a block edge joins the lines as they are displayed, where an empty line inside other elements
+  // looks the same as any other empty line.
+  const isEmpty = join === 'lastLine' ? isEmptyLineBlock : isEmptyBlock;
 
   // If either side is empty, remove only that side. Moving content and adopting one side's type would turn a
   // heading into a paragraph merely because an adjacent empty line was removed.
-  if (isEmptyBlock(next)) {
-    const offset = previous.childNodes.length - (lineEnd === undefined ? 0 : 1);
+  if (isEmpty(next)) {
     removeWithSeparator(next);
-    return { container: previous, offset };
+    const container = lineEnd?.parentNode ?? previous;
+    const offset = lineEnd === undefined ? container.childNodes.length : [...container.childNodes].indexOf(lineEnd);
+    return { container, offset };
   }
-  if (isEmptyBlock(previous)) {
+  if (isEmpty(previous)) {
     removeWithSeparator(previous);
     return { container: next, offset: 0 };
   }
 
   // The moved content fills the line that the `br` was keeping visible, so the `br` is no longer needed.
-  lineEnd?.remove();
+  if (lineEnd !== undefined) {
+    removeLineEnd(previous, lineEnd);
+  }
   // The merge point is the end of the preceding block before its children move; afterward the boundary is lost.
   const point = { container: previous, offset: previous.childNodes.length };
 
@@ -201,14 +208,42 @@ export function mergeBlocks(previous: Element, next: Element, join: MergeJoin = 
 }
 
 /**
- * Returns the `br` that ends a block, when its last child is one.
+ * Determines whether a block holds nothing but one empty line.
+ *
+ * Unlike `isEmptyBlock`, this also takes a line whose `br` sits inside other elements, because it looks the same.
  *
  * @param block The block to inspect.
- * @returns The trailing `br`, or `undefined` when the last child is anything else.
+ * @returns `true` when nothing in the block shows. A bookmark, a comment annotation and an HTML comment count as content.
  */
-function readTrailingBreak(block: Element): Element | undefined {
-  const last = block.lastChild;
-  return last instanceof Element && last.localName === 'br' ? last : undefined;
+export function isEmptyLineBlock(block: Element): boolean {
+  return isBlankBlock(block, new Set(), findLineEndBreak(block));
+}
+
+/**
+ * Removes the `br` that ends the last line of a block, together with what only it was keeping there.
+ *
+ * Whitespace of the HTML source after the `br` is not displayed, but it would become a space in the middle of the line
+ * once content follows. An element that held nothing but the `br` and whitespace would be left with nothing to show.
+ *
+ * @param block The block.
+ * @param lineEnd The `br` that ends its last line.
+ */
+function removeLineEnd(block: Element, lineEnd: Element): void {
+  let node = lineEnd;
+  while (node !== block) {
+    const parent = node.parentElement ?? block;
+    const siblings = [...parent.childNodes];
+    for (const sibling of siblings.slice(siblings.indexOf(node) + 1)) {
+      if (isSeparatorText(sibling)) {
+        sibling.remove();
+      }
+    }
+    // The `br` holds no children, so it always goes.
+    if ([...node.childNodes].every(isSeparatorText)) {
+      node.remove();
+    }
+    node = parent;
+  }
 }
 
 /**
@@ -341,7 +376,7 @@ export function deleteRangeContents(
  * @param root The editor root. Not included.
  * @returns The elements that hold an end of the range.
  */
-function collectRangeEnds(range: Range, root: Element): ReadonlySet<Element> {
+export function collectRangeEnds(range: Range, root: Element): ReadonlySet<Element> {
   const ends = new Set<Element>();
   for (const container of [range.startContainer, range.endContainer]) {
     for (
@@ -429,9 +464,11 @@ function isInStructurePart(block: Element, root: Element): boolean {
  *
  * @param block The block to inspect.
  * @param rangeEnds The elements that held an end of the range before the delete.
+ * @param lineEnd The `br` that ends the last line of the block. When given, the elements around it count as nothing too,
+ *   whatever they are, except a comment annotation.
  * @returns `true` when nothing in the block shows.
  */
-function isBlankBlock(block: Element, rangeEnds: ReadonlySet<Element>): boolean {
+function isBlankBlock(block: Element, rangeEnds: ReadonlySet<Element>, lineEnd?: Element): boolean {
   const insidePre = block.localName === 'pre';
   const trailing = insidePre ? findTrailingPreBreak(block) : undefined;
   let breaks = 0;
@@ -461,6 +498,10 @@ function isBlankBlock(block: Element, rangeEnds: ReadonlySet<Element>): boolean 
     // The `code` right under a `pre` is the frame of the code block, so its attributes, such as a language class, do not
     // keep an emptied code block from going.
     if (insidePre && node.localName === 'code' && node.parentNode === block) {
+      continue;
+    }
+    // The walk also visits whatever else the elements around the `br` hold, so they themselves count as nothing.
+    if (lineEnd !== undefined && node.contains(lineEnd) && node.localName !== COMMENT_TAG_NAME.comment) {
       continue;
     }
     // An empty element with attributes that held no end of the range was empty before the delete. It may be a link

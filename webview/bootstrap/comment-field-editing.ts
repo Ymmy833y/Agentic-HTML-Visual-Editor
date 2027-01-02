@@ -22,6 +22,8 @@ import { registerHtmlPasteRule } from '../editing/html-paste-rule';
 import { updateImage } from '../editing/image-edit';
 import { insertImage } from '../editing/image-insert';
 import type { ImageInsertPorts } from '../editing/image-insert';
+import { registerImagePasteRule } from '../editing/image-paste';
+import type { ImagePaste } from '../editing/image-paste';
 import { insertLink } from '../editing/link-insert';
 import { attachListReceivers } from '../editing/list-click';
 import { registerListRules } from '../editing/list-input-rule';
@@ -39,12 +41,13 @@ import type { CaretFollow } from '../ui/caret-follow';
 import type { CodeBlockCopy } from '../ui/code-block-copy';
 import { attachColumnResize } from '../ui/column-resize';
 import type { CommentField } from '../ui/comment-field';
-import { attachDiagramClick, openDiagramDialog } from '../ui/diagram-dialog';
+import { attachDiagramClick, openDiagramDialog, openDiagramInsertDialog } from '../ui/diagram-dialog';
 import type { DiagramDialogPorts } from '../ui/diagram-dialog';
 import type { DiagramZoom } from '../ui/diagram-zoom';
 import type { EditorReturn } from '../ui/editor-return';
 import { openImageDialog, openImageEditDialog } from '../ui/image-dialog';
 import type { ImageDialogPorts } from '../ui/image-dialog';
+import type { ImageFilePicker } from '../ui/image-file-picker';
 import { attachImageClick } from '../ui/image-items';
 import { openLinkDialog } from '../ui/link-dialog';
 import type { LinkDialogPorts } from '../ui/link-dialog';
@@ -110,6 +113,15 @@ export interface CommentFieldEditingDeps {
   /** Starts reading the text from the clipboard, for a plain text paste. */
   readClipboardText(): Promise<string>;
 
+  /** The image paste of the view. The responses to a field's requests reach it through the host channel of the view. */
+  readonly imagePaste: ImagePaste;
+
+  /**
+   * The image file picker of the view, for the browse button of the image dialogs opened from a field. `undefined` when
+   * no image file can be picked for the document.
+   */
+  readonly imageFilePicker: ImageFilePicker | undefined;
+
   /**
    * Records one diagnostic line for maintainers. Not used to notify the user.
    *
@@ -131,6 +143,9 @@ export interface CommentFieldEditing {
 
   /** Opens the image dialog to insert an image at the selection in the field. Does not wait for the dialog. */
   openImageDialog(): void;
+
+  /** Opens the insert dialog of a diagram to insert one at the selection in the field. Does not wait for the dialog. */
+  openDiagramInsertDialog(): void;
 
   /**
    * Opens the dialog of a diagram in the field. Does not wait for the dialog.
@@ -174,6 +189,16 @@ export function attachCommentFieldEditing(field: CommentField, deps: CommentFiel
     ensureTargetBlock: () => session.ensureTargetBlock(),
     reportDiagnostic,
   };
+  const imageInsertPorts: ImageInsertPorts = {
+    readEditorRoot: () => root,
+    isComposing,
+    isInputStopped,
+    runCommandEdit: (kind, command) => session.runCommandEdit(kind, command),
+    deleteRange: (range) => session.deleteRange(range),
+    reportDiagnostic,
+    documentUri: deps.documentUri,
+    resourceRootUri: deps.resourceRootUri,
+  };
   const runTableCommand = (operation: TableOperation, cell: Element): boolean =>
     runTableOperation(blockPorts, operation, cell);
 
@@ -188,6 +213,8 @@ export function attachCommentFieldEditing(field: CommentField, deps: CommentFiel
   registerCellEnterRule(session, blockPorts);
   registerPendingFormatRules(session, field.pending, formatPorts, reportDiagnostic);
   registerHtmlPasteRule(session, deps.documentUri, deps.resourceRootUri, reportDiagnostic);
+  // The image goes in at the selection in the field. A drop on the field becomes a paste, so a dropped image goes in too.
+  registerImagePasteRule(session, deps.imagePaste, imageInsertPorts);
 
   attachDetailsReceivers(blockPorts, root);
   attachListReceivers(root);
@@ -240,16 +267,7 @@ export function attachCommentFieldEditing(field: CommentField, deps: CommentFiel
     localizer: deps.localizer,
     reportDiagnostic,
   };
-  const imageInsertPorts: ImageInsertPorts = {
-    readEditorRoot: () => root,
-    isComposing,
-    isInputStopped,
-    runCommandEdit: (kind, command) => session.runCommandEdit(kind, command),
-    deleteRange: (range) => session.deleteRange(range),
-    reportDiagnostic,
-    documentUri: deps.documentUri,
-    resourceRootUri: deps.resourceRootUri,
-  };
+  const { imageFilePicker } = deps;
   const imageDialogPorts: ImageDialogPorts = {
     readEditorRoot: () => root,
     isComposing,
@@ -257,6 +275,7 @@ export function attachCommentFieldEditing(field: CommentField, deps: CommentFiel
     openDialog,
     insertImage: (values) => insertImage(imageInsertPorts, values),
     updateImage: (image, values, current) => updateImage(imageInsertPorts, image, values, current),
+    pickImageFile: imageFilePicker === undefined ? undefined : () => imageFilePicker.pick(),
     localizer: deps.localizer,
     reportDiagnostic,
   };
@@ -285,6 +304,9 @@ export function attachCommentFieldEditing(field: CommentField, deps: CommentFiel
     },
     openImageDialog: () => {
       void openImageDialog(imageDialogPorts);
+    },
+    openDiagramInsertDialog: () => {
+      void openDiagramInsertDialog({ blockPorts, openDialog, localizer: deps.localizer });
     },
     openDiagramDialog: (block) => {
       void openDiagramDialog(diagramDialogPorts, block);

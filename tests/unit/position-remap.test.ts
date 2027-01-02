@@ -33,7 +33,7 @@ describe('remapping one position', () => {
       splitLines(newText),
     );
 
-    expect(remapped).toEqual({ line: 1, column: 0 });
+    expect(remapped).toEqual({ line: 1, column: 0, clamped: true });
   });
 
   it('clamps to the end of the preceding line when the entire line is deleted', () => {
@@ -45,7 +45,7 @@ describe('remapping one position', () => {
       splitLines(newText),
     );
 
-    expect(remapped).toEqual({ line: 0, column: '<p>a</p>'.length });
+    expect(remapped).toEqual({ line: 0, column: '<p>a</p>'.length, clamped: true });
   });
 
   it('clamps to the new start when the first line is deleted with no preceding line', () => {
@@ -57,7 +57,7 @@ describe('remapping one position', () => {
       splitLines(newText),
     );
 
-    expect(remapped).toEqual({ line: 0, column: 0 });
+    expect(remapped).toEqual({ line: 0, column: 0, clamped: true });
   });
 
   it('clamps a position beyond the new line count to the end of the last line', () => {
@@ -69,7 +69,19 @@ describe('remapping one position', () => {
       splitLines(newText),
     );
 
-    expect(remapped).toEqual({ line: 0, column: '<p>a</p>'.length });
+    expect(remapped).toEqual({ line: 0, column: '<p>a</p>'.length, clamped: true });
+  });
+
+  it('keeps an earlier clamp marked when the line does not change', () => {
+    const newText = `<p>x</p>\n${OLD_TEXT}`;
+
+    const remapped = remapPosition(
+      { line: 1, column: 0, clamped: true },
+      splitLines(OLD_TEXT),
+      splitLines(newText),
+    );
+
+    expect(remapped).toEqual({ line: 2, column: 0, clamped: true });
   });
 });
 
@@ -89,7 +101,7 @@ describe('selection remapping', () => {
     const remapped = remapSelection(selection, OLD_TEXT, newText);
 
     expect(remapped).toEqual({
-      start: { line: 0, column: '<p>a</p>'.length },
+      start: { line: 0, column: '<p>a</p>'.length, clamped: true },
       end: { line: 1, column: 3 },
     });
   });

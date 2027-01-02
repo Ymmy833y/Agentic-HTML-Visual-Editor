@@ -194,6 +194,8 @@ export const MESSAGE_KEYS = [
   'diagramDialog.cancel',
   'diagramDialog.delete',
   'diagramDialog.sourceRequired',
+  'diagramDialog.insertTitle',
+  'diagramDialog.insert',
   'toolbar.sidebar',
   'sidebar.name',
   'sidebar.headings',
@@ -207,6 +209,7 @@ export const MESSAGE_KEYS = [
   'diagramZoom.zoomIn',
   'diagramZoom.zoomOut',
   'diagramZoom.reset',
+  'diagramZoom.level',
   'sidebar.changes',
   'sidebar.noChanges',
   'sidebar.acceptAll',
@@ -244,6 +247,12 @@ export const MESSAGE_KEYS = [
   'exportPdf.saveDialog.filter',
   'sidebar.acceptSelected',
   'sidebar.rejectSelected',
+  'imagePaste.failed.message',
+  'imagePaste.insertFailed.message',
+  'imageDialog.browse',
+  'imageDialog.browseFilter',
+  'imageDialog.browseOutsideScope',
+  'imageDialog.browseNotImage',
 ] as const;
 
 export type MessageKey = (typeof MESSAGE_KEYS)[number];

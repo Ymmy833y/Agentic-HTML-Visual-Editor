@@ -3,6 +3,7 @@ import { readSelectionRange } from '../editing/caret';
 import { isInsideClosedDetailsBody } from '../editing/details-body-guard';
 import { remapSelection } from '../selection/position-remap';
 import { captureRange } from '../selection/selection-capture';
+import type { RemappedSelection } from '../selection/selection-position';
 import { applySelection, resolveSelectionRange } from '../selection/selection-restore';
 
 /**
@@ -16,7 +17,7 @@ import { applySelection, resolveSelectionRange } from '../selection/selection-re
 export class ReturnSelection {
   private range: Range | undefined;
 
-  private encoded: EncodedSelection | undefined;
+  private encoded: RemappedSelection | undefined;
 
   // The current form of the body at the time of encoding. Used for remapping as the body before the replacement.
   private current: string | undefined;

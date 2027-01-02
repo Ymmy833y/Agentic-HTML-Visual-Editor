@@ -1,4 +1,4 @@
-import { INLINE_RUN_TAG_NAMES, findBlock } from './block';
+import { findBlock, isRunMember } from './block';
 import { readSelectionRange } from './caret';
 import type { EditingSession } from './editing-session';
 import { readTextSelection } from './format-command';
@@ -224,16 +224,6 @@ function readRunHead(root: Element, node: Node): Node | undefined {
     head = head.previousSibling;
   }
   return head;
-}
-
-/**
- * Determines whether a node may continue a bare run.
- *
- * @param node The node to inspect.
- * @returns `true` for text or an element that belongs in a bare run.
- */
-function isRunMember(node: Node | null): node is ChildNode {
-  return node instanceof Text || (node instanceof Element && INLINE_RUN_TAG_NAMES.has(node.localName));
 }
 
 /**

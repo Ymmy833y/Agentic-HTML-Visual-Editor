@@ -1,6 +1,7 @@
 import { splitDocument, splitLines } from '../../common/index';
 import type { EncodedSelection, LineRange } from '../../common/index';
 import { remapPosition, remapSelection } from '../selection/position-remap';
+import type { RemappedSelection } from '../selection/selection-position';
 
 /** Input for remapping a recorded selection onto the body of the candidate actually applied. */
 export interface HistorySelectionInput {
@@ -34,7 +35,7 @@ function countPrologueLineBreaks(prologue: string): number {
  * @param input Target endpoint full text and selection, candidate full text, and edit range.
  * @returns Selection on the candidate body, or `undefined` if a boundary cannot be split.
  */
-export function remapHistorySelection(input: HistorySelectionInput): EncodedSelection | undefined {
+export function remapHistorySelection(input: HistorySelectionInput): RemappedSelection | undefined {
   const target = splitDocument(input.targetText);
   const candidate = splitDocument(input.candidateText);
   if (target === undefined || candidate === undefined) {
@@ -53,9 +54,10 @@ export function remapHistorySelection(input: HistorySelectionInput): EncodedSele
 
   // With no recorded selection, or one that cannot be remapped, collapse to the start of the recorded edit.
   // As long as the edited place is visible, the user can carry on even without both selection ends restored.
+  // No caret was at the start of that line, so the position is marked as if remapping had clamped it.
   const bodyLine = Math.max(0, input.editRange.start - countPrologueLineBreaks(target.prologue));
   const position = remapPosition(
-    { line: bodyLine, column: 0 },
+    { line: bodyLine, column: 0, clamped: true },
     splitLines(target.body),
     splitLines(candidate.body),
   );
